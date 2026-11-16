@@ -218,3 +218,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local workspace data exposed to filesystem MCP tools
+/mcp-data/*
+!/mcp-data/.gitkeep

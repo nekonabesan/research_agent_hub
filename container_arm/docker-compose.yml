@@ -1,0 +1,168 @@
+name: research_agent_arm
+
+services:
+
+  db:
+    build:
+      context: .
+      dockerfile: db/Dockerfile
+
+    container_name: research_agent_db
+
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+
+    volumes:
+      - db_data:/var/lib/postgresql/data
+
+    ports:
+      - "${POSTGRES_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_HOST_PORT:-5433}:5432"
+
+    networks:
+      - research_agent_net
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER must be set} -d ${POSTGRES_DB:?POSTGRES_DB must be set}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  api:
+    build:
+      context: ..
+      dockerfile: container_arm/backend/Dockerfile
+    container_name: research_agent_api
+    environment:
+      DATABASE_URL: "${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}}"
+      LLM_HOST: ${LLM_HOST}
+      LLM_MODEL: ${LLM_MODEL}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
+      MCP_URL: ${MCP_URL:-http://mcp:9000/mcp}
+      MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-20}
+      QDRANT_URL: ${QDRANT_URL}
+      LOG_LEVEL: ${LOG_LEVEL}
+    ports:
+      - "8001:8000"
+    volumes:
+      - ../backend:/app
+      - backend_venv:/app/.venv
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+    networks:
+      - research_agent_net
+
+#  ollama:
+#    image: ollama/ollama:latest
+#
+#    container_name: research_agent_ollama
+#
+#    ports:
+#      - "11435:11434"
+#
+#    volumes:
+#      - ollama_data:/root/.ollama
+#
+#    networks:
+#      - research_agent_net
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+
+    container_name: research_agent_qdrant
+
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+    networks:
+      - research_agent_net
+
+  redis:
+    image: redis:8-alpine
+
+    container_name: research_agent_redis
+
+    volumes:
+      - redis_data:/data
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+    networks:
+      - research_agent_net
+
+  mcp:
+    build:
+      context: ..
+      dockerfile: container_arm/mcp/Dockerfile
+
+    container_name: research_agent_mcp
+
+    ports:
+      - "127.0.0.1:9000:9000"
+
+    env_file:
+      - .env
+
+    environment:
+      WATCHFILES_FORCE_POLLING: "true"
+
+    volumes:
+      - ../mcp:/mcp
+      - ../mcp-data:/workspace
+
+    working_dir: /mcp
+
+    command:
+      - uv
+      - run
+      - watchfiles
+      - --target-type
+      - command
+      - --filter
+      - python
+      - python -m research_agent_mcp
+      - /mcp/src
+
+    networks:
+      - research_agent_net
+
+  searxng:
+    image: searxng/searxng:2026.11.13-219b63b20
+
+    container_name: research_agent_searxng
+
+    ports:
+      - "8080:8080"
+
+    env_file:
+      - .env
+
+    volumes:
+    - ../searxng:/etc/searxng
+
+    networks:
+      - research_agent_net
+
+volumes:
+  db_data:
+  ollama_data:
+  qdrant_data:
+  redis_data:
+  backend_venv:
+
+networks:
+  research_agent_net:
+    driver: bridge

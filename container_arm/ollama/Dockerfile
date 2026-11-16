@@ -1,0 +1,5 @@
+FROM ollama/ollama:latest
+
+ENV OLLAMA_KEEP_ALIVE=24h
+
+EXPOSE 11434
