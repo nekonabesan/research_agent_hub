@@ -1,5 +1,8 @@
 # Research Agent Hub アーキテクチャ調査レポート
 
+> このレポートは調査時点の記録です。チャットAPIとMCP登録テストはその後変更されています。
+> 現在のチャットAPIは [backend README](../backend/README.md) を参照してください。
+
 ## 1. 要約
 
 現状は「Web検索をMCP経由で利用し、Ollamaが回答する」経路が実装されています。MCP側にはOpenAlex検索とファイル読み取りも登録されていますが、backendのチャットから利用できるツールはWeb検索のみです。RAG、複数ソースの統合、backend自体のMCP公開は未実装です。

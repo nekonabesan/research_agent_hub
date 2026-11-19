@@ -30,6 +30,7 @@ services:
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
       MCP_URL: ${MCP_URL:-http://mcp:9000/mcp}
       MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-20}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       QDRANT_URL: ${QDRANT_URL:?QDRANT_URL must be set}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:

@@ -42,6 +42,7 @@ services:
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
       MCP_URL: ${MCP_URL:-http://mcp:9000/mcp}
       MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-20}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       QDRANT_URL: ${QDRANT_URL}
       LOG_LEVEL: ${LOG_LEVEL}
     ports:
@@ -156,12 +157,34 @@ services:
     networks:
       - research_agent_net
 
+  open_webui:
+    image: ghcr.io/open-webui/open-webui:main
+
+    container_name: research_agent_open_webui
+
+    ports:
+      - "3000:8080"
+
+    volumes:
+      - open_webui_data:/app/backend/data
+
+    environment:
+      WEBUI_AUTH: "False"
+      ENABLE_FORWARD_USER_INFO_HEADERS: "True"
+
+    restart: unless-stopped
+
+    networks:
+      - research_agent_net
+
+
 volumes:
   db_data:
   ollama_data:
   qdrant_data:
   redis_data:
   backend_venv:
+  open_webui_data:
 
 networks:
   research_agent_net:

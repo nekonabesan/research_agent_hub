@@ -11,7 +11,8 @@ from mcp.types import CallToolResult, Tool
 from pydantic import ValidationError
 
 from research_agent.config.settings import settings
-from research_agent.models.websearch import SearchResponse, WebSearchArguments
+from research_agent.models.search import SearchResult, SearchResponse
+from research_agent.models.websearch import WebSearchArguments
 from research_agent.services.errors import ChatFailure
 
 logger = logging.getLogger(__name__)
@@ -61,63 +62,181 @@ class MCPService:
             logger.error("MCP request failed (type=%s)", type(error).__name__)
             raise ChatFailure("mcp_unavailable", "検索サーバーに接続できませんでした。", 503, True) from error
 
-    async def search_tool(self) -> dict[str, object]:
-        async def find_tool(session: ClientSession) -> Tool:
+    async def search_tool(
+        self,
+        list_tools: list[str] | None = None,
+    ) -> list[dict[str, object]]:
+        # 指定されたツールのリストをセットに変換する。
+        allowed = set(list_tools or [])
+        logger.warning("ALLOWED TOOLS=%s", allowed)
+        # MCPに対してツール検索を行う内部関数を定義する。
+        async def find_tools(
+            session: ClientSession,
+        ) -> list[Tool]:
             cursor: str | None = None
             seen: set[str] = set()
+            found: list[Tool] = []
+            # ページネーションをたどり、利用可能なツールを収集する。
             while True:
                 page = await session.list_tools(cursor=cursor)
+                logger.warning(
+                    "MCP TOOLS=%s",
+                    [tool.name for tool in page.tools],
+                )
+                # 各ページのツールを確認し、許可されたツールのみを収集する。
                 for tool in page.tools:
-                    if tool.name == "websearch":
-                        return tool
+                    logger.warning("MCP FOUND TOOL=%s", tool.name)
+                    if not allowed or tool.name in allowed:
+                        logger.warning("MCP ALLOWED TOOL=%s", tool.name)
+                        found.append(tool)
+                # ツールが許可されていない場合は無視する。
                 cursor = page.nextCursor
+                # 次のページのカーソルを更新する。
                 if cursor is None:
-                    raise ChatFailure("tool_unavailable", "Web検索ツールが利用できません。", 503, True)
+                    break
+                # 同じカーソルが再度出現した場合や、ページ数が多すぎる場合は不正な応答とみなす。
                 if cursor in seen or len(seen) >= 100:
-                    raise ChatFailure("mcp_invalid_response", "検索サーバーの応答が不正です。", 502, False)
+                    raise ChatFailure(
+                        "mcp_invalid_response",
+                        "検索サーバーの応答が不正です。",
+                        502,
+                        False,
+                    )
+                # ページネーションのカーソルを記録する。
                 seen.add(cursor)
+            # 許可されたツールが存在しない場合はエラーとする。
+            if allowed and not found:
+                raise ChatFailure(
+                    "tool_unavailable",
+                    "利用可能なツールがありません。",
+                    503,
+                    True,
+                )
+            # 見つかったツールを返す。
+            return found
+        # MCPに対してツール検索を実行する。
+        tools = await self._request(find_tools)
+        for tool in tools:
+            logger.warning("MCP REGISTERED TOOL=%s", tool.name)
+        # ツール情報を辞書形式に変換して返す。
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description or "",
+                    "parameters": tool.inputSchema,
+                },
+            }
+            for tool in tools
+        ]
 
-        tool = await self._request(find_tool)
-        # MCPのスキーマをOllamaのfunction形式に変換する。他のMCPツールは公開しない。
-        return {
-            "type": "function",
-            "function": {
-                "name": tool.name,
-                "description": tool.description or "",
-                "parameters": tool.inputSchema,
-            },
-        }
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: Mapping[str, object],
+    ) -> dict[str, object]:
 
-    async def search(self, arguments: Mapping[str, object]) -> SearchResponse:
-        try:
-            validated = WebSearchArguments.model_validate(arguments)
-        except ValidationError as error:
-            raise ChatFailure("invalid_tool_arguments", "検索条件が不正です。", 502, False) from error
-
-        async def call(session: ClientSession) -> CallToolResult:
+        async def call(
+            session: ClientSession,
+        ) -> CallToolResult:
             try:
-                return await session.call_tool("websearch", validated.model_dump(exclude_unset=True))
+                return await session.call_tool(
+                    tool_name,
+                    dict(arguments),
+                )
             except RuntimeError as error:
-                # MCP SDKもサーバーが公開した出力スキーマに対して結果を検証する。
-                raise ChatFailure("mcp_invalid_response", "検索サーバーの応答が不正です。", 502, False) from error
+                raise ChatFailure(
+                    "mcp_invalid_response",
+                    "検索サーバーの応答が不正です。",
+                    502,
+                    False,
+                ) from error
 
         result = await self._request(call)
-        # MCP自身の引数検証エラーはisErrorで返り、structuredContentを持たない。
-        if result.isError:
-            raise ChatFailure("mcp_tool_error", "Web検索ツールの実行に失敗しました。", 502, False)
-        try:
-            response = SearchResponse.model_validate(result.structuredContent)
-        except ValidationError as error:
-            raise ChatFailure("mcp_invalid_response", "検索サーバーの応答が不正です。", 502, False) from error
 
-        if response.status == "error":
-            assert response.error is not None
+        if result.isError:
+            raise ChatFailure(
+                "mcp_tool_error",
+                f"{tool_name} の実行に失敗しました。",
+                502,
+                False,
+            )
+
+        return (
+            result.structuredContent
+            if result.structuredContent is not None
+            else {}
+        )
+
+    async def search(
+        self,
+        arguments: Mapping[str, object],
+    ) -> SearchResponse:
+        # Web検索ツールの引数を検証する
+        try:
+            validated = WebSearchArguments.model_validate(
+                arguments,
+            )
+        except ValidationError as error:
+            raise ChatFailure(
+                "invalid_tool_arguments",
+                "検索条件が不正です。",
+                502,
+                False,
+            ) from error
+        # Web検索ツールを呼び出す
+        response = await self.call_tool(
+            "websearch",
+            validated.model_dump(exclude_unset=True),
+        )
+        # Web検索ツールの呼び出し結果を検証する
+        try:
+            result = SearchResponse.model_validate(
+                response,
+            )
+        except ValidationError as error:
+            raise ChatFailure(
+                "mcp_invalid_response",
+                "検索サーバーの応答が不正です。",
+                502,
+                False,
+            ) from error
+        # エラー時は、MCPのエラーコードに基づき適切なユーザー向けエラーに変換する
+        if result.status == "error":
+            # MCPエラーコードを、ユーザーにとって分かりやすい検索エラーコードおよびメッセージに対応付ける
             failures = {
-                "invalid_request": ("search_invalid_request", "検索条件が不正です。", 502),
-                "timeout": ("search_timeout", "Web検索がタイムアウトしました。", 504),
-                "rate_limited": ("search_rate_limited", "検索サービスの利用制限に達しました。", 503),
-                "provider_error": ("search_provider_error", "検索サービスに接続できませんでした。", 502),
+                "invalid_request": (
+                    "search_invalid_request",
+                    "検索条件が不正です。",
+                    502,
+                ),
+                "timeout": (
+                    "search_timeout",
+                    "Web検索がタイムアウトしました。",
+                    504,
+                ),
+                "rate_limited": (
+                    "search_rate_limited",
+                    "検索サービスの利用制限に達しました。",
+                    503,
+                ),
+                "provider_error": (
+                    "search_provider_error",
+                    "検索サービスに接続できませんでした。",
+                    502,
+                ),
             }
-            code, message, status = failures[response.error.code]
-            raise ChatFailure(code, message, status, response.error.retryable)
-        return response
+            # MCPエラーコードに対応するユーザー向けエラー情報を取得する
+            code, message, status = failures[
+                result.error.code
+            ]
+            # MCPエラーコードに対応するユーザー向けエラー情報が存在しない場合は、汎用エラーとする
+            raise ChatFailure(
+                code,
+                message,
+                status,
+                result.error.retryable,
+            )
+        # 成功時はそのまま結果を返す
+        return result

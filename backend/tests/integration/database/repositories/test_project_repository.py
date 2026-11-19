@@ -1,3 +1,8 @@
+
+"""
+make test TEST_PATH=tests/integration/database/repositories/test_project_repository.py
+"""
+
 from uuid import uuid4
 
 import pytest

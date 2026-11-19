@@ -1,26 +1,60 @@
 # Research Agent Hub
 
-## チャットとWeb検索
+## OpenAI互換チャットとWeb検索
 
-`POST /chat` は `{"message": "..."}` を受け取り、Ollamaが必要と判断した場合に
-MCPの `websearch` を実行します。検索結果を参考情報としてLLMに渡し、出典URL付きの
-回答を生成します。今回LLMに公開するMCPツールは `websearch` のみです。
+- `GET /v1/models`: 設定された `LLM_MODEL` を返します。
+- `POST /v1/chat/completions`: OpenAI形式の会話履歴とfunction toolsを受け取ります。
+- `/health` と `/` は運用確認用として維持します。独自の `POST /chat` は廃止しました。
 
-成功時はHTTP 200と `{"response": "...", "status": "success", "error": null}` を返します。
-LLM・MCP・検索の障害時はHTTP 502、503または504と、次の形式のJSONを返します。
-検索失敗を隠してLLMの知識だけで回答するフォールバックは行いません。
-
-```json
-{
-  "response": "Web検索がタイムアウトしました。",
-  "status": "error",
-  "error": {"code": "search_timeout", "message": "Web検索がタイムアウトしました。", "retryable": true}
-}
+```bash
+curl http://localhost:8001/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"<LLM_MODEL>","messages":[{"role":"user","content":"こんにちは"}]}'
 ```
 
-空のメッセージなど入力検証に失敗した場合はFastAPIのHTTP 422を返します。
-一度のチャットでの検索呼び出しは最大3回です。検索結果は未検証の外部データとして
-扱うようLLMに指示しますが、モデルによる回答内容の正確性は保証できません。
+Open WebUIやOpenAI互換クライアントのベースURLには、クライアントから到達可能な
+`http://<backend-host>:8001/v1` を設定し、モデルには `/v1/models` のIDを指定します。
+APIキーによる認証は実装していません。キー必須のクライアントには任意の値を設定できますが、
+この値は認証には使われません。信頼できないネットワークへ公開する場合は別途認証とTLSが必要です。
+
+テキストの複数ターン、SSEストリーミング、クライアントのfunction tools、
+`temperature`、`top_p`、`max_tokens`／`max_completion_tokens`、`stop`、`seed`に対応します。
+`stream_options.include_usage` にも対応し、Ollamaから取得したトークン数を返します。
+内部検索など複数回のLLM呼び出しを伴う場合、トークン数はその合計です。Ollamaが
+必要なカウントを返さない場合は `usage` が `null` になります。
+画像・音声、JSON mode、構造化出力、旧形式のfunctions、複数候補など未対応の項目は
+HTTP 400で拒否します。モデルが生成を打ち切った場合の `finish_reason` は `length` です。
+対応クライアントのすべての機能やOpenAI API全体との互換性を保証するものではありません。
+
+クライアントのfunction toolsと内部MCP検索は併用できます。内部で自動実行するMCPツールは
+`websearch` のみで、クライアントツール名に同名は使用できません。`tool_choice` は
+クライアントツールを対象とし、`none` の場合も内部Web検索は可能です。
+Ollamaはツール選択を強制するAPIを持たないため、`required` や指定されたfunctionを
+モデルが呼び出さなければエラーを返します。`parallel_tool_calls=false` の場合も、
+モデルが複数のクライアントツールを選んだときはエラーを返します。
+検索は一度のリクエストにつき最大3回です。検索失敗時に知識だけで回答するフォールバックは
+行いません。検索結果は未検証の外部データとして扱うようLLMに指示しますが、回答の正確性は
+保証できません。
+
+内部検索後にクライアントツールが呼ばれた場合、ツール結果を返す次のリクエストで内部の
+検索結果を復元するため、Redisに会話状態を1時間保存します。Redisには検索結果が保存されます。
+クライアントは前の会話履歴と返却されたtool callを変更せず送信してください。状態が期限切れ、
+消失、または履歴が変更された場合は明示的にエラーとなります。
+
+入力エラーと上流障害はOpenAI形式の `error` オブジェクトで返します。ストリーム開始後の障害は
+SSEの `error` イベントで通知し、`[DONE]` を送信しません。モデルがテキスト送信後に内部検索を
+要求した場合も、既送信テキストを取り消せないためストリームをエラーとして終了します。
+OpenAI公式Python SDKによる接続は検証していますが、Open WebUI、Continue、Clineの実画面での
+接続は未検証です。
+
+稼働中のAPIコンテナは自動リロードされないため、変更後は再作成してください。
+テストrunnerにもOpenAI SDKを追加しているため、テスト用イメージも再ビルドします。
+
+```bash
+cd container_arm
+docker compose -p research_agent_arm up -d --no-deps --force-recreate api
+docker compose -f docker-compose.test.yml -p research_agent_test up -d --no-deps --build test-runner
+```
 
 ### 設定
 
@@ -31,6 +65,7 @@ LLM・MCP・検索の障害時はHTTP 502、503または504と、次の形式の
 | `LLM_TIMEOUT_SECONDS` | `120` | 1回のLLM応答の最大待ち時間 |
 | `MCP_URL` | `http://mcp:9000/mcp` | APIコンテナから見たMCPのURL |
 | `MCP_TIMEOUT_SECONDS` | `20` | 1回のMCP接続・操作の最大待ち時間 |
+| `REDIS_URL` | `redis://redis:6379/0` | 内部検索とクライアントツールを併用する場合の会話状態保存先 |
 | `QDRANT_URL`、`LOG_LEVEL` | 必須 | 既存のアプリケーション設定 |
 | `DATABASE_URL` | Composeから生成 | Alembicとアプリケーションが使う唯一のDB接続URL |
 | `TEST_DATABASE_URL` | `research_agent_test`へのURL | テスト専用ComposeのPostgreSQL接続先。開発DBのURLは禁止 |
@@ -52,7 +87,8 @@ Redisの既定のスナップショット方式では直近の変更が障害時
 この構成には認証がないため、信頼できるネットワーク内で利用してください。
 
 Redisクライアント、arq、PDF・HTML処理、BibTeX処理の依存関係は利用可能です。
-タスクキュー、キャッシュ、セッション管理、文献処理自体はまだ実装していません。
+上記のツール会話状態を除き、タスクキュー、汎用キャッシュ、セッション管理、文献処理は
+まだ実装していません。
 
 ### DBマイグレーションとテスト
 

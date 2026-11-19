@@ -1,5 +1,6 @@
 from fastmcp import FastMCP
 from loguru import logger
+import logging
 
 from research_agent_mcp.config.settings import Settings
 from research_agent_mcp.services.filesystem_service import FilesystemService
@@ -15,6 +16,8 @@ from research_agent_mcp.services.websearch_service import WebSearchService
 from research_agent_mcp.tools.filesystem import register_filesystem_tools
 from research_agent_mcp.tools.websearch import register_websearch_tools
 from research_agent_mcp.tools.openalex import register_openalex_tools
+
+logger = logging.getLogger(__name__)
 
 
 def create_search_provider(settings: Settings) -> SearchProvider:
@@ -78,11 +81,12 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         api_key=settings.openalex_api_key,
         transport=None,
     )
+    logger.warning("REGISTERING OPENALEX TOOLS")
     register_openalex_tools(
         server, 
         openalex_service
     )
-
+    logger.warning("REGISTERED OPENALEX TOOLS")
     # health check tool registration
     @server.tool(
         name="health",

@@ -51,3 +51,12 @@ class Settings(BaseSettings):
         default=os.getenv("OPEN_ALEX_API_KEY"),
         description="OpenAlex APIキー。",
     )
+    max_internal_tool_calls: int = Field(
+        default=3,
+        ge=1,
+        description="内部ツール呼び出しの最大回数。",
+    )
+    allowed_tools: list[str] = Field(
+        default=["websearch", "searxng", "write_file"],
+        description="許可されている内部ツールのリスト。",
+    )

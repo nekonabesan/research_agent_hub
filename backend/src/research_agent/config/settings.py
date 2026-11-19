@@ -10,10 +10,21 @@ class Settings(BaseSettings):
 
     mcp_url: str = "http://mcp:9000/mcp"
     mcp_timeout_seconds: float = Field(default=20, gt=0)
+    redis_url: str = "redis://redis:6379/0"
 
     qdrant_url: str
 
     log_level: str
+
+    max_internal_tool_calls: int = Field(
+        default=3,
+        ge=1,
+        description="内部ツール呼び出しの最大回数。",
+    )
+    allowed_tools: list[str] = Field(
+        default=["list_files", "read_file", "websearch", "searxng", "openalex_search"],
+        description="許可されている内部ツールのリスト。",
+    )
 
     class Config:
         env_file = ".env"

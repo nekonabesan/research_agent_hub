@@ -1,6 +1,7 @@
 import httpx
 import pytest
 
+from research_agent.config.settings import settings
 from research_agent.main import app
 
 
@@ -25,12 +26,12 @@ async def test_agent_can_search_and_answer() -> None:
     ) as client:
 
         response = await client.post(
-            "/chat",
+            "/v1/chat/completions",
             json={
-                "message": (
-                    "FastMCPについて最新情報を検索して"
-                    "簡潔に要約してください"
-                )
+                "model": settings.llm_model,
+                "messages": [{"role": "user", "content": (
+                    "FastMCPについて最新情報を検索して簡潔に要約してください"
+                )}],
             },
         )
 
@@ -38,8 +39,6 @@ async def test_agent_can_search_and_answer() -> None:
 
     payload = response.json()
 
-    assert "response" in payload
-
-    assert payload["response"]
-
-    assert len(payload["response"]) > 10
+    content = payload["choices"][0]["message"]["content"]
+    assert content
+    assert len(content) > 10

@@ -1,5 +1,8 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
+from research_agent.api.chat import openai_error
 from research_agent.api.chat import router as chat_router
 
 app = FastAPI(
@@ -10,8 +13,18 @@ app = FastAPI(
 app.include_router(chat_router)
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+    issue = error.errors()[0]
+    location = issue["loc"]
+    if location and location[0] == "body":
+        location = location[1:]
+    param = ".".join(str(part) for part in location) or None
+    return openai_error(issue["msg"], "invalid_request", 400, param)
+
+
 @app.get("/")
-async def root() -> dict:
+async def root() -> dict[str, str]:
     return {
         "service": "research-agent-hub",
         "status": "running",
@@ -19,7 +32,7 @@ async def root() -> dict:
 
 
 @app.get("/health")
-async def health() -> dict:
+async def health() -> dict[str, str]:
     return {
         "status": "ok",
     }
