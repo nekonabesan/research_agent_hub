@@ -22,7 +22,15 @@ class Settings(BaseSettings):
         description="内部ツール呼び出しの最大回数。",
     )
     allowed_tools: list[str] = Field(
-        default=["list_files", "read_file", "websearch", "searxng", "openalex_search"],
+        default=[
+            "list_files", 
+            "read_file", 
+            "websearch", 
+            "searxng",
+            "openalex_search",
+            "openalex_hybrid_search",
+            "get_pdf",
+        ],
         description="許可されている内部ツールのリスト。",
     )
 

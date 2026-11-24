@@ -16,7 +16,7 @@ init-migration:
 
 build:
 	$(COMPOSE) down --remove-orphans
-	$(COMPOSE) build --no-cache
+	$(COMPOSE) build
 
 build-clean:
 	$(COMPOSE) down --remove-orphans
@@ -42,11 +42,18 @@ shell:
 	$(COMPOSE) exec api bash
 
 test:
-	$(TEST_COMPOSE) exec test-runner uv run --locked --no-sync pytest $(TEST_PATH) -v
+	$(COMPOSE) exec api uv run --locked --no-sync pytest $(TEST_PATH) -v
 
 migration-test:
-	$(MIGRATION_COMPOSE) down --volumes --remove-orphans
-	$(MIGRATION_COMPOSE) --profile migration-test up --build --force-recreate --abort-on-container-exit --exit-code-from migration-runner; status=$$?; $(MIGRATION_COMPOSE) down --volumes --remove-orphans; exit $$status
+	$(TEST_COMPOSE) up -d db-test
+
+	$(COMPOSE) exec api \
+	uv run --locked --no-sync \
+	python scripts/test_migrations.py
+
+	status=$$?; \
+	$(TEST_COMPOSE) down --volumes --remove-orphans; \
+	exit $$status
 
 revision:
 	$(COMPOSE) exec api uv run alembic revision --autogenerate -m "$(MIGRATION_MSG)"

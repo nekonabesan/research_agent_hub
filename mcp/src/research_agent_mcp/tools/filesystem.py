@@ -1,8 +1,13 @@
 from fastmcp import FastMCP
 
-from research_agent_mcp.services.filesystem_service import (
-    FilesystemService,
+from research_agent_mcp.models.filesystem import (
+    FilesystemError,
+    FileEntry,
+    ListFilesResponse,
+    ReadFileResponse,
+    WriteFileResponse,
 )
+from research_agent_mcp.services.filesystem_service import FilesystemService
 
 
 def register_filesystem_tools(
@@ -23,7 +28,7 @@ def register_filesystem_tools(
         description="設定されたワークスペース内のディレクトリ項目を一覧表示します。",
         tags={"filesystem", "read-only"},
     )
-    def list_files(directory: str = ".") -> list[str]:
+    def list_files(directory: str = ".") -> ListFilesResponse:
         """ワークスペース内の項目を一覧表示する。
 
         Args:
@@ -34,10 +39,14 @@ def register_filesystem_tools(
 
     @mcp.tool(
         name="read_file",
-        description="設定されたワークスペース内のUTF-8ファイルを読み込みます。",
+        description=(
+            "filepath は list_files または get_pdf が返した"
+            "相対パスのみ指定すること"
+            "絶対パスは禁止する"
+        ),
         tags={"filesystem", "read-only"},
     )
-    def read_file(filepath: str) -> str:
+    def read_file(filepath: str) -> ReadFileResponse:
         """ワークスペース内のファイルを読み込む。
 
         Args:
@@ -53,7 +62,7 @@ def register_filesystem_tools(
             description="設定されたワークスペース内にUTF-8ファイルを書き込みます。",
             tags={"filesystem", "write"},
         )
-        def write_file(filepath: str, content: str) -> str:
+        def write_file(filepath: str, content: str) -> WriteFileResponse:
             """ワークスペース内のファイルに書き込む。
 
             Args:

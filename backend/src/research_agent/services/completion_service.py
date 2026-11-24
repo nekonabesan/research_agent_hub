@@ -196,10 +196,10 @@ class CompletionService:
                 chunk = response.message
                 # ツール呼び出しを収集
                 calls.extend(chunk.tool_calls or [])
-                logger.warning(
-                    "LLM TOOL CALLS=%s",
-                    [call.function.name for call in calls],
-                )
+                #logger.warning(
+                #    "LLM TOOL CALLS=%s",
+                #    [call.function.name for call in calls],
+                #)
                 # 補完のコンテンツを取得
                 if chunk.content:
                     content += chunk.content

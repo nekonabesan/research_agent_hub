@@ -11,11 +11,23 @@ from research_agent_mcp.services.search_provider import (
 )
 from research_agent_mcp.services.openalex_service import (
     OpenAlexService,
+    OpenAlexSearchService,
+    OpenAlexHybridSearchService,
 )
 from research_agent_mcp.services.websearch_service import WebSearchService
+from research_agent_mcp.services.download_pdf_service import DownloadPdfService
+from research_agent_mcp.services.document_exruct_service import DocumentExructService
+from research_agent_mcp.services.document_registry_service import DocumentRegistryService
 from research_agent_mcp.tools.filesystem import register_filesystem_tools
 from research_agent_mcp.tools.websearch import register_websearch_tools
-from research_agent_mcp.tools.openalex import register_openalex_tools
+from research_agent_mcp.tools.download_pdf import register_download_pdf_tools
+from research_agent_mcp.tools.document_exruct import register_document_exruct
+from research_agent_mcp.tools.get_pdf import register_get_pdf_tool
+from research_agent_mcp.tools.openalex import (
+    register_openalex_tools, 
+    register_openalex_hybrid_search_tool
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -65,28 +77,61 @@ def create_server(settings: Settings | None = None) -> FastMCP:
 
     # 検索先は設定から注入し、自己ホスト型SearXNGへ切り替えられるようにする。
     search_provider = create_search_provider(settings)
-    logger.info(
-        "Using search provider={}",
-        type(search_provider).__name__,
-    )
     websearch_service = WebSearchService(
         provider=search_provider,
         timeout_seconds=settings.websearch_timeout_seconds,
     )
     register_websearch_tools(server, websearch_service)
 
-    # OpenAlex関連ツールの登録
+    # 既存OpenAlex関連ツールの登録※削除予定
     openalex_service = OpenAlexService(
         timeout_seconds=settings.websearch_timeout_seconds,
         api_key=settings.openalex_api_key,
         transport=None,
     )
-    logger.warning("REGISTERING OPENALEX TOOLS")
     register_openalex_tools(
         server, 
         openalex_service
     )
-    logger.warning("REGISTERED OPENALEX TOOLS")
+
+    # Semantic Search含むOpenAlexハイブリッド検索ツールの登録
+    openalex_hybrid_search_service = OpenAlexHybridSearchService(
+        search_service=OpenAlexSearchService(
+            timeout_seconds=30,
+            api_key=settings.openalex_api_key,
+            transport=None,
+        )
+    )
+    register_openalex_hybrid_search_tool(
+        server,
+        openalex_hybrid_search_service
+    )
+
+    # PDFダウンロードツールの登録
+    download_pdf_service = DownloadPdfService()
+    #register_download_pdf_tools(
+    #    server, 
+    #    download_pdf_service
+    #)
+
+    # ドキュメント抽出ツールの登録
+    document_exruct_service = DocumentExructService(
+        docling_url=settings.docling_url,
+    )
+    #register_document_exruct(
+    #    server,
+    #    document_exruct_service,
+    #)
+
+    # PDF取得とドキュメント抽出をまとめたツールの登録
+    document_registry_service = DocumentRegistryService()
+    register_get_pdf_tool(
+        server,
+        download_pdf_service,
+        document_exruct_service,
+        document_registry_service,
+    )
+
     # health check tool registration
     @server.tool(
         name="health",

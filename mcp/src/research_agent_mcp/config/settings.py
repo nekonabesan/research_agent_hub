@@ -57,6 +57,28 @@ class Settings(BaseSettings):
         description="内部ツール呼び出しの最大回数。",
     )
     allowed_tools: list[str] = Field(
-        default=["websearch", "searxng", "write_file"],
+        default=[
+            "websearch", 
+            "searxng", 
+            "list_files",
+            "read_file",
+            "write_file",
+            "openalex_search",
+            "openalex_hybrid_search",
+            "get_pdf",
+        ],
         description="許可されている内部ツールのリスト。",
     )
+    work_directory: Path = Field(
+        default=Path("./workspace"),
+        description="作業ディレクトリ。",
+    )
+    pdf_download_path: Path = Field(
+        default=Path("./workspace/papers"),
+        description="ダウンロードしたPDFファイルの保存先ディレクトリ。",
+    )
+    docling_url: str = Field(
+        description="Docling Serve APIのベースURL。",
+        default="http://localhost:5001",
+    )
+    

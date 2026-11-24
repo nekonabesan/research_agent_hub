@@ -1,76 +1,39 @@
 name: research_agent_test
 
 services:
+
   db-test:
     image: postgres:17
+
     environment:
       POSTGRES_DB: research_agent_test
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+
     volumes:
       - test_db_data:/var/lib/postgresql/data
+
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER must be set} -d research_agent_test"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER must be set} -d research_agent_test"
+        ]
       interval: 5s
       timeout: 5s
       retries: 10
       start_period: 10s
-    networks:
-      - test
 
-  test-runner:
-    build:
-      context: ..
-      dockerfile: container_arm/backend/Dockerfile.test
-    environment:
-      TEST_DATABASE_URL: "${TEST_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db-test:5432/research_agent_test}"
-      DATABASE_URL: "${TEST_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db-test:5432/research_agent_test}"
-      LLM_HOST: ${LLM_HOST:?LLM_HOST must be set}
-      LLM_MODEL: ${LLM_MODEL:?LLM_MODEL must be set}
-      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
-      MCP_URL: ${MCP_URL:-http://mcp:9000/mcp}
-      MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-20}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      QDRANT_URL: ${QDRANT_URL:?QDRANT_URL must be set}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    depends_on:
-      db-test:
-        condition: service_healthy
-    command:
-      - tail
-      - -f
-      - /dev/null
-    volumes:
-      - ../backend/src:/app/src
-      - ../backend/tests:/app/tests
-      - ../backend/alembic:/app/alembic
-      - ../backend/scripts:/app/scripts
-      - ../backend/alembic.ini:/app/alembic.ini:ro
     networks:
       - test
       - backend
-
-  migration-runner:
-    profiles:
-      - migration-test
-    build:
-      context: ..
-      dockerfile: container_arm/backend/Dockerfile.test
-    environment:
-      TEST_DATABASE_URL: "${TEST_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db-test:5432/research_agent_test}"
-      TEST_PATH: tests/integration/database
-    depends_on:
-      db-test:
-        condition: service_healthy
-
-    networks:
-      - test
 
 volumes:
   test_db_data:
 
 networks:
   test:
+
   backend:
     external: true
     name: research_agent_arm_research_agent_net

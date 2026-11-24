@@ -1,3 +1,6 @@
+"""
+make mcp-test-file tests/test_server.py
+"""
 import asyncio
 from pathlib import Path
 
@@ -15,7 +18,14 @@ def test_server_registers_read_tools_and_health(tmp_path: Path) -> None:
             tools = await client.list_tools()
             names = {tool.name for tool in tools}
 
-            assert names == {"health", "list_files", "read_file", "websearch", "openalex_search"}
+            assert names == {
+                "health", 
+                "list_files", 
+                "read_file", 
+                "websearch", 
+                "openalex_search",
+                "openalex_hybrid_search",
+            }
             result = await client.call_tool("health", {})
             assert result.data == "ok"
 
