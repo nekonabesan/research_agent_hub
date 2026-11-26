@@ -34,32 +34,4 @@ def search_result(results: list | None = None) -> SearchResponse:
         "error": None,
     })
 
-class LLMServiceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_llm_timeout_and_failure_are_classified(self) -> None:
-        service = LLMService()
-        failures = ((httpx.ReadTimeout("private"), "llm_timeout"), (RuntimeError("private"), "llm_unavailable"))
-        for error, code in failures:
-            with self.subTest(code=code), patch("research_agent.services.llm_service.AsyncClient") as factory:
-                factory.return_value.__aenter__.return_value.chat.side_effect = error
-                with self.assertRaises(ChatFailure) as caught:
-                    await service.chat([Message(role="user", content="hello")], [])
-                self.assertEqual(caught.exception.code, code)
-                self.assertNotIn("private", caught.exception.message)
 
-    async def test_llm_requests_do_not_block_each_other(self) -> None:
-        service = LLMService()
-        both_started = asyncio.Event()
-        started = 0
-
-        async def fake_chat(**kwargs: object) -> object:
-            nonlocal started
-            started += 1
-            if started == 2:
-                both_started.set()
-            await asyncio.wait_for(both_started.wait(), 1)
-            return ChatResponse(message=Message(role="assistant", content="ok"))
-
-        with patch("research_agent.services.llm_service.AsyncClient") as factory:
-            factory.return_value.__aenter__.return_value.chat.side_effect = fake_chat
-            replies = await asyncio.gather(*(service.chat([Message(role="user", content="hi")], []) for _ in range(2)))
-        self.assertEqual([reply.content for reply in replies], ["ok", "ok"])

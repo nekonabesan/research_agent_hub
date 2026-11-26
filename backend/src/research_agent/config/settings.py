@@ -1,3 +1,6 @@
+
+import os
+
 from pydantic import Field
 from pydantic_settings import BaseSettings
 
@@ -32,6 +35,14 @@ class Settings(BaseSettings):
             "get_pdf",
         ],
         description="許可されている内部ツールのリスト。",
+    )
+    openwebui_url: str = Field(
+        default=os.getenv("OPENWEBUI_URL", "http://localhost:3000"),
+        description="OpenWebUI backend URL",
+    )
+    openwebui_api_key: str = Field(
+        default=os.getenv("OPENWEBUI_API_BEARER_TOKEN", ""),
+        description="OpenWebUI API key",
     )
 
     class Config:

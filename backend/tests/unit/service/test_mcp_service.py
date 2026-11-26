@@ -100,6 +100,7 @@ class MCPServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_search_tool(self) -> None:
         tools = await self.mcp.search_tool(settings.allowed_tools)
         self.assertIsInstance(tools, list)
+        self.assertGreater(len(tools), len(settings.allowed_tools))
         for tool in tools:
             self.assertIn("type", tool)
             self.assertIn("function", tool)
