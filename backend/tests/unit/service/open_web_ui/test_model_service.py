@@ -1,26 +1,28 @@
 """
 make test TEST_PATH=tests/unit/service/open_web_ui/test_model_service.py
 """
-from unittest.mock import AsyncMock
-
 import pytest
 
+from unittest.mock import AsyncMock
+
 from research_agent.services.open_web_ui.model_service import ModelService
+from research_agent.services.open_web_ui_service import OpenWebUIService
 
 
 @pytest.mark.asyncio
-async def test_list_models():
-    # モデル一覧を取得できることを確認
-    openwebui = AsyncMock()
+async def test_list_models(monkeypatch: pytest.MonkeyPatch):
     # モデル一覧の取得結果をモック
-    openwebui.list_models.return_value = {
-        "data": [{"id": "qwen3:latest"}]
-    }
-    # モデル一覧を取得するサービスを作成
-    service = ModelService(openwebui)
+    mock_get = AsyncMock(
+        return_value=[
+            {"id": "qwen3:latest"},
+        ]
+    )
+    monkeypatch.setattr(OpenWebUIService, "get_request", mock_get)
+    # OpenWebUIService の get_request をモックに置き換え
+    service = ModelService()
     # モデル一覧を取得
     result = await service.list_models()
     # 取得したモデル一覧を確認
-    assert result["data"][0]["id"] == "qwen3:latest"
+    assert result["models"][0]["id"] == "qwen3:latest"
     # モデル一覧の取得が1回だけ呼び出されたことを確認
-    openwebui.list_models.assert_awaited_once()
+    mock_get.assert_awaited_once_with("/api/v1/models/all")

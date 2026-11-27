@@ -14,10 +14,6 @@ from research_agent.services.errors import ChatFailure
 from research_agent.services.llm_service import LLMService
 from research_agent.services.mcp_service import MCPService
 from research_agent.services.tool_context import ToolContextStore
-from research_agent.services.open_web_ui_service import OpenWebUIService
-from research_agent.services.open_web_ui.chat_history_service import (
-    ChatHistoryService as OpenWebUIChatHistoryService
-)
 from research_agent.services.open_web_ui.chat_service import (
     ChatService as OpenWebUIChatService
 )
@@ -29,10 +25,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 # OpenWebUI Connection
-open_web_ui_service = OpenWebUIService()
-open_web_ui_model_service = OpenWebUIModelService(open_web_ui_service)
-open_web_ui_chat_service = OpenWebUIChatService(open_web_ui_service)
-open_web_ui_chat_history_service = OpenWebUIChatHistoryService(open_web_ui_service)
+open_web_ui_model_service = OpenWebUIModelService()
+open_web_ui_chat_service = OpenWebUIChatService()
 # Completion Service
 completion_service = CompletionService(LLMService(), MCPService(), ToolContextStore())
 
@@ -43,18 +37,18 @@ def openai_error(message: str, code: str, status: int, param: str | None = None)
     })
 
 @router.get("/v1/models")
-async def list_models():
+async def list_models() -> JSONResponse:
     """
     OpenWebUIのモデル一覧を返す。
     """
-    return await open_web_ui_model_service.list_models()
+    return JSONResponse(await open_web_ui_model_service.list_models())
 
 @router.get("/v1/chat")
-async def chat() -> dict[str, str]:
+async def chat() -> JSONResponse:
     """
     OpenWebUIのチャットエンドポイントを返す
     """
-    return await open_web_ui_chat_service.health()
+    return JSONResponse(await open_web_ui_chat_service.health())
 
 @router.post("/v1/chat/completions", response_model=None)
 async def chat_completions(completion: ChatCompletionRequest) -> JSONResponse | StreamingResponse:
@@ -142,14 +136,24 @@ async def chat_completions(completion: ChatCompletionRequest) -> JSONResponse | 
         "usage": usage,
     })
 
+@router.get("/v1/chats")
+async def get_list_chats() -> JSONResponse:
+    """
+    OpenWebUI Backendからチャットの一覧を取得
+    
+    Returns:
+        チャットの一覧
+    """
+    return JSONResponse(await open_web_ui_chat_service.get_list_chats())
+
 @router.get("/v1/chats/{chat_id}")
-async def get_chats(chat_id: str):
+async def get_chats(chat_id: str) -> JSONResponse:
     """
     OpenWebUI Backendから指定されたチャットの履歴を取得
     
     Args:
         chat_id: 取得するチャットのID
     Returns:
-        指定されたチャットの履歴
+        JSONResponse: 指定されたチャットの履歴を含むJSONレスポンス
     """
-    return await open_web_ui_chat_history_service.get_chat(chat_id)
+    return JSONResponse(await open_web_ui_chat_service.get_chats(chat_id))

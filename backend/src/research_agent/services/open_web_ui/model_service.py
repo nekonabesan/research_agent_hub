@@ -3,9 +3,9 @@
 from research_agent.services.open_web_ui_service import OpenWebUIService
 
 
-class ModelService:
-    def __init__(self, openwebui_service: OpenWebUIService):
-        self._openwebui_service = openwebui_service
+class ModelService(OpenWebUIService):
+    def __init__(self):
+        super().__init__()
 
     async def list_models(self) -> dict:
-        return await self._openwebui_service.list_models()
+        return {"models": await self.get_request("/api/v1/models/all")}
