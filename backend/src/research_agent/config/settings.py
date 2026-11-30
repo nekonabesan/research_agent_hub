@@ -7,18 +7,37 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
 
-    llm_host: str
-    llm_model: str
-    llm_timeout_seconds: float = Field(default=120, gt=0)
-
-    mcp_url: str = "http://mcp:9000/mcp"
-    mcp_timeout_seconds: float = Field(default=20, gt=0)
-    redis_url: str = "redis://redis:6379/0"
-
-    qdrant_url: str
-
-    log_level: str
-
+    llm_host: str = Field(
+        description="使用するLLMのホスト。",
+    )
+    llm_model: str = Field(
+        description="使用するLLMモデル。",
+    )
+    llm_timeout_seconds: float = Field(
+        default=1200, gt=0,
+        description="LLMへのタイムアウト時間（秒）。",
+    )
+    mcp_url: str = Field(
+        default=f"http://mcp:9000/mcp",
+        description="MCPの接続URL。",
+    )
+    mcp_timeout_seconds: float = Field(
+        default=1200, 
+        gt=0,
+        description="MCPへのタイムアウト時間（秒）。",
+    )
+    redis_url: str = Field(
+        default=os.getenv("REDIS_URL", "redis://redis:6379/0"),
+        description="Redisの接続URL。",
+    )
+    qdrant_url: str = Field(
+        default=os.getenv("QDRANT_URL", "http://qdrant:6333"),
+        description="Qdrantの接続URL。",
+    )
+    log_level: str = Field(
+        default=os.getenv("LOG_LEVEL", "INFO"),
+        description="ログレベル。",
+    )
     max_internal_tool_calls: int = Field(
         default=3,
         ge=1,
@@ -26,11 +45,9 @@ class Settings(BaseSettings):
     )
     allowed_tools: list[str] = Field(
         default=[
-            "list_files", 
-            "read_file", 
+            "read_container_file", 
             "websearch", 
             "searxng",
-            "openalex_search",
             "openalex_hybrid_search",
             "get_pdf",
         ],
@@ -43,6 +60,10 @@ class Settings(BaseSettings):
     openwebui_api_key: str = Field(
         default=os.getenv("OPENWEBUI_API_BEARER_TOKEN", ""),
         description="OpenWebUI API key",
+    )
+    workspace_root: str = Field(
+        default=os.getenv("WORKSPACE_ROOT", "/workspace/"),
+        description="コンテナ内ワークスペースのルートパス。",
     )
 
     class Config:

@@ -15,6 +15,7 @@ FilesystemErrorCode = Literal[
     "path_outside_root",
     "permission_denied",
     "filesystem_error",
+    "unknown_error"
 ]
 
 

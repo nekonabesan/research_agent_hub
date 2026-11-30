@@ -1,26 +1,18 @@
 import os
 import httpx
+import logging
 
-from enum import Enum
 from collections.abc import Sequence
-from dataclasses import dataclass
 
+from research_agent_mcp.models.openalex import (
+    OpenAlexSearchMode,
+    OpenAlexError,
+    OpenAlexTimeoutError,
+    OpenAlexWork,
+)
 
-@dataclass(frozen=True)
-class OpenAlexWork:
-    openalex_id: str = ""
-    title: str = ""
-    year: int | None = None
-    cited_by_count: int = 0
-    doi: str | None = None
-    url: str = ""
-    abstract: str | None = None
-    relevance_score: float | None = None
-    rerank_score: float | None = None
-    pdf_url: str | None = None
-    oa_url: str | None = None
-    is_oa: bool | None = None
-    has_fulltext: bool | None = None
+logger = logging.getLogger(__name__)
+
 
 class OpenAlexMapper:
     @staticmethod
@@ -30,84 +22,72 @@ class OpenAlexMapper:
         """
         abstract_inverted_indexから抽象テキストを復元する
 
-        Args:
-            abstract_index (dict[str, list[int]] | None): 抽象の逆インデックス
-
-        Returns:
-            str | None: 復元された抽象テキスト、またはNone
         """
         # abstract_inverted_indexがNoneの場合はNoneを返す
         if not abstract_index:
             return None
-        # abstract_inverted_indexから最大の位置を取得する
+        # abstract_inverted_indexが空でない場合、最大の位置を求める
         max_pos = max(
             pos
             for positions in abstract_index.values()
             for pos in positions
         )
-        # 最大の位置に基づいてトークンリストを初期化する
+        # tokensリストを作成し、各位置に対応するトークンを配置する
         tokens = [""] * (max_pos + 1)
-        # abstract_inverted_indexの各トークンを対応する位置に配置する
+        # abstract_inverted_indexの各トークンと位置をtokensリストに配置する
         for token, positions in abstract_index.items():
             for pos in positions:
                 tokens[pos] = token
-        # トークンリストを結合して文字列として返す
+        # tokensリストを結合して抽象テキストを生成する
         return " ".join(tokens)
 
     @classmethod
     def to_work(cls, item: dict) -> OpenAlexWork:
         """
-        OpenAlex APIのレスポンスからOpenAlexWorkオブジェクトを生成する
-
+        OpenAlex APIのレスポンスからOpenAlexWorkを生成する
         Args:
-            item (dict): OpenAlex APIのレスポンスアイテム
+            item (dict): OpenAlex APIのレスポンスの1件分のデータ
 
         Returns:
-            OpenAlexWork: 生成されたOpenAlexWorkオブジェクト
+            OpenAlexWork: OpenAlexWorkオブジェクト
         """
+        # OpenAlex APIのレスポンスから必要な情報を抽出する
         open_access = item.get("open_access") or {}
         best_oa_location = item.get("best_oa_location") or {}
+        # best_oa_locationの内容をデバッグログに出力する
+        logger.debug(
+            "best_oa_location=%s",
+            best_oa_location,
+        )
+        logger.warning(
+            "OPENALEX_RAW_ID=%r",
+            item.get("id"),
+        )
+        # best_oa_locationの内容を確認してOpenAlexWorkを構築する
         return OpenAlexWork(
             openalex_id=item.get("id", ""),
-            title=item.get("title", ""),
+            title=item.get("title"),
             year=item.get("publication_year"),
-            cited_by_count=item.get("cited_by_count", 0),
+            cited_by_count=item.get("cited_by_count"),
             doi=item.get("doi"),
-            url=item.get("id", ""),
-            abstract=cls.restore_abstract(item.get("abstract_inverted_index")),
+            url=item.get("id"),
+            abstract=cls.restore_abstract(
+                item.get("abstract_inverted_index")
+            ),
             relevance_score=item.get("relevance_score"),
             rerank_score=item.get("rerank_score"),
             pdf_url=best_oa_location.get("pdf_url"),
             oa_url=open_access.get("oa_url"),
-            is_oa=item.get("open_access", {}).get("is_oa"),
+            is_oa=open_access.get("is_oa"),
             has_fulltext=item.get("has_fulltext"),
         )
 
-class OpenAlexSearchMode(str, Enum):
-    KEYWORD = "search"
-    EXACT = "search.exact"
-    SEMANTIC = "search.semantic"
-    TITLE = "search.title"
-    TITLE_ABSTRACT = ("search.title_and_abstract")
-    TITLE_ABSTRACT_KEYWORDS = ("search.title_abstract_keywords")
-
-
-class OpenAlexError(Exception):
-    """
-    OpenAlex API呼び出し失敗。
-    """
-    pass
-
-
-class OpenAlexTimeoutError(OpenAlexError):
-    """
-    OpenAlex APIタイムアウト。
-    """
-    pass
 
 class OpenAlexSearchService:
-
-    OPEN_ALEX_BASE_URL = os.getenv("OPEN_ALEX_BASE_URL", "https://api.openalex.org")
+    OPEN_ALEX_BASE_URL = os.getenv(
+        "OPEN_ALEX_BASE_URL",
+        "https://api.openalex.org",
+    )
 
     def __init__(
         self,
@@ -127,56 +107,58 @@ class OpenAlexSearchService:
         rerank: bool = False,
     ) -> Sequence[OpenAlexWork]:
         """
-        OpenAlex APIを使用して論文を検索する
+        OpenAlex APIで論文を検索する
 
         Args:
             query (str): 検索クエリ
-            mode (OpenAlexSearchMode): 検索モード
-            limit (int): 取得する最大件数
-            rerank (bool): Rerankを有効にするかどうか
+            mode (OpenAlexSearchMode): 検索モード（キーワード検索 or セマンティック検索）
+            limit (int): 取得する論文の最大件数
+            rerank (bool): 再ランキングを行うかどうか
 
         Returns:
-            Sequence[OpenAlexWork]: 検索結果のOpenAlexWorkオブジェクトのリスト
+            Sequence[OpenAlexWork]: 検索結果の論文リスト
         """
-        # OpenAlex APIリクエスト用のクエリパラメータを準備する
+        # OpenAlex APIに渡すパラメータを構築する
         params = {
             mode.value: query,
             "per_page": min(limit, 50),
         }
-        # Rerankパラメータを追加する場合
+        # rerankが有効な場合、パラメータに追加する
         if rerank:
             params["rerank"] = "true"
-        # APIキーをクエリパラメータに追加する場合
+        # APIキーが設定されている場合、パラメータに追加する
         if self.api_key:
             params["api_key"] = self.api_key
         # OpenAlex APIにリクエストを送信する
         try:
+            # OpenAlex APIに接続してレスポンスを取得する
             async with httpx.AsyncClient(
                 timeout=self.timeout_seconds,
                 transport=self.transport,
             ) as client:
+                # OpenAlex APIにGETリクエストを送信する
                 response = await client.get(
                     f"{self.OPEN_ALEX_BASE_URL}/works",
                     params=params,
                 )
-            # ステータスコードがエラーの場合は例外を発生させる
-            response.raise_for_status()
-            # レスポンスのJSONペイロードを取得する
-            payload = response.json()
+                # ステータスコードが200でない場合は例外を発生させる
+                response.raise_for_status()
+                # レスポンスのJSONペイロードを取得する
+                payload = response.json()
         except httpx.TimeoutException as error:
             raise OpenAlexTimeoutError from error
         except (httpx.HTTPError, ValueError) as error:
             raise OpenAlexError from error
-        # レスポンスから結果リストを取得する
+        # レスポンスからresultsを取得する
         results = payload.get("results")
-        # 結果リストが存在しない場合はエラーとする  
+        # resultsがリストでない場合は例外を発生させる
         if not isinstance(results, list):
             raise OpenAlexError(
                 "Invalid OpenAlex response",
             )
-        # 結果リストをOpenAlexWorkオブジェクトに変換する
+        # 検索結果をOpenAlexWorkのリストに変換する
         works: list[OpenAlexWork] = []
-        # 各結果アイテムを順に処理する
+        # 各検索結果アイテムを処理する
         for item in results:
             if not isinstance(item, dict):
                 continue
@@ -185,9 +167,17 @@ class OpenAlexSearchService:
             # タイトルが文字列でない場合はスキップする
             if not isinstance(title, str):
                 continue
-            # タイトルが有効な場合はOpenAlexWorkオブジェクトに変換して追加する
-            works.append(OpenAlexMapper.to_work(item),)
-        # 変換が完了した結果リストを返す
+            # タイトルが有効な場合はOpenAlexWorkに変換してリストに追加する
+            work = OpenAlexMapper.to_work(item)
+            logger.warning(
+                "OPENALEX_WORK_ID=%r",
+                work.openalex_id,
+            )
+            works.append(
+                #OpenAlexMapper.to_work(item)
+                work
+            )
+        # 変換後のOpenAlexWorkのリストを返す
         return works
 
 
@@ -196,6 +186,7 @@ class OpenAlexSemanticSearchService:
         self,
         search_service: OpenAlexSearchService,
     ):
+        # OpenAlexSearchServiceを保持する
         self.search_service = search_service
 
     async def search(
@@ -203,16 +194,6 @@ class OpenAlexSemanticSearchService:
         query: str,
         limit: int = 20,
     ) -> Sequence[OpenAlexWork]:
-        """
-        OpenAlexでセマンティック検索を実行する
-
-        Args:
-            query (str): 検索クエリ
-            limit (int): 取得する最大件数
-
-        Returns:
-            Sequence[OpenAlexWork]: 検索結果のOpenAlexWorkオブジェクトのリスト
-        """
         # OpenAlexSearchServiceを使用してセマンティック検索を実行する
         return await self.search_service.search(
             query=query,
@@ -222,7 +203,6 @@ class OpenAlexSemanticSearchService:
 
 
 class OpenAlexHybridSearchService:
-
     def __init__(
         self,
         search_service: OpenAlexSearchService,
@@ -235,72 +215,66 @@ class OpenAlexHybridSearchService:
         limit: int = 20,
     ) -> Sequence[OpenAlexWork]:
         """
-        OpenAlexでハイブリッド検索を実行する
-
+        ハイブリッド検索を実行する
         Args:
             query (str): 検索クエリ
-            limit (int): 取得する最大件数
+            limit (int, optional): 取得する論文の最大数。デフォルトは20。
 
         Returns:
-            Sequence[OpenAlexWork]: 検索結果のOpenAlexWorkオブジェクトのリスト
+            Sequence[OpenAlexWork]: 検索結果の論文リスト
         """
         # キーワード検索を実行する
-        keyword_results = (
-            await self.search_service.search(
-                query=query,
-                mode=OpenAlexSearchMode.KEYWORD,
-                limit=limit,
-            )
+        keyword_results = await self.search_service.search(
+            query=query,
+            mode=OpenAlexSearchMode.KEYWORD,
+            limit=limit,
         )
         # セマンティック検索を実行する
-        semantic_results = (
-            await self.search_service.search(
-                query=query,
-                mode=OpenAlexSearchMode.SEMANTIC,
-                limit=limit,
-            )
+        semantic_results = await self.search_service.search(
+            query=query,
+            mode=OpenAlexSearchMode.SEMANTIC,
+            limit=limit,
         )
         # キーワード検索結果とセマンティック検索結果をマージする
         merged: dict[str, OpenAlexWork] = {}
-        # 各論文を一意に識別するキーを用いてマージする
+        # 各論文を処理してマージする
         for paper in (
             list(keyword_results)
             + list(semantic_results)
         ):
-            # 論文の一意キーを取得する
             key = (
                 paper.doi
                 if paper.doi
                 else paper.openalex_id
             )
-            # 既にマージ済みの論文を取得する
+            # 論文のキーを取得する（DOIが存在すればDOI、なければOpenAlex ID）
             current = merged.get(key)
-            # 既にマージ済みの論文が存在しない場合はそのまま追加する
+            # 既にマージ済みの論文を取得する
             if current is None:
                 merged[key] = paper
                 continue
-            # 既にマージ済みの論文が存在する場合はスコアを比較して更新するか判断する
-            current_score = (current.relevance_score or 0.0)
-            # 現在の論文のスコアを取得する
-            new_score = (paper.relevance_score or 0.0)
-            # 新しい論文のスコアを取得する
+            # 既存の論文が存在しない場合は新しい論文を追加して次の論文へ
+            current_score = current.relevance_score or 0.0
+            new_score = paper.relevance_score or 0.0
+            # 新しい論文のスコアが既存の論文のスコアより高い場合は置き換える
             if new_score > current_score:
                 merged[key] = paper
-        # マージが完了した結果をスコア順にソートして返す
+        # マージ後の論文をスコア順にソートして返す
         return sorted(
             merged.values(),
             key=lambda paper: (
                 paper.relevance_score or 0.0,
-                paper.cited_by_count,
+                paper.cited_by_count or 0,
             ),
             reverse=True,
         )
 
 
 class OpenAlexService:
-    """OpenAlex Works APIクライアント。"""
-
-    OPEN_ALEX_BASE_URL = os.getenv("OPEN_ALEX_BASE_URL", "https://api.openalex.org")
+    OPEN_ALEX_BASE_URL = os.getenv(
+        "OPEN_ALEX_BASE_URL",
+        "https://api.openalex.org",
+    )
 
     def __init__(
         self,
@@ -308,6 +282,7 @@ class OpenAlexService:
         api_key: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        # 初期化処理
         self.timeout_seconds = timeout_seconds
         self.api_key = api_key
         self.transport = transport
@@ -318,65 +293,63 @@ class OpenAlexService:
         limit: int = 10,
     ) -> Sequence[OpenAlexWork]:
         """
-        OpenAlex APIを検索し、論文情報のリストを返す。
+        OpenAlex APIを使用して論文を検索する
 
         Args:
-            query (str): 検索クエリ。
-            limit (int): 取得する論文の最大件数。
+            query (str): 検索クエリ
+            limit (int, optional): 取得する論文の最大数。デフォルトは10。
+
         Returns:
-            Sequence[OpenAlexWork]: 論文情報のリスト。
-        Raises:
-            OpenAlexTimeoutError: タイムアウトが発生した場合。
-            OpenAlexError: その他のAPI呼び出し失敗。
+            Sequence[OpenAlexWork]: 検索結果の論文リスト
         """
         try:
-            # OpenAlex APIにリクエストを送信する。
+            # OpenAlex APIに対して検索リクエストを送信する
             async with httpx.AsyncClient(
                 timeout=self.timeout_seconds,
                 transport=self.transport,
             ) as client:
+                # 検索リクエストを送信する
                 response = await client.get(
                     f"{self.OPEN_ALEX_BASE_URL}/works",
                     params={
                         "search": query,
                         "per_page": limit,
-                        **({"api_key": self.api_key} if self.api_key else {}),
+                        **(
+                            {"api_key": self.api_key}
+                            if self.api_key
+                            else {}
+                        ),
                     },
                 )
-            # OpenAlex APIのレスポンスを取得する。
-            response.raise_for_status()
-            # OpenAlex APIのレスポンスをJSONとして解析する。
-            payload = response.json()
+                # レスポンスのステータスコードを確認する
+                response.raise_for_status()
+                # レスポンスのJSONペイロードを取得する
+                payload = response.json()
         except httpx.TimeoutException as error:
             raise OpenAlexTimeoutError from error
         except (httpx.HTTPError, ValueError) as error:
             raise OpenAlexError from error
+        # レスポンスから検索結果を取得する
         results = payload.get("results")
-        # OpenAlex APIのレスポンスから論文情報を抽出する。
+        # 検索結果がリストでない場合はエラーを投げる
         if not isinstance(results, list):
-            raise OpenAlexError("Invalid OpenAlex response")
-        # 論文情報を格納するリストを初期化する。
+            raise OpenAlexError(
+                "Invalid OpenAlex response"
+            )
+        # 検索結果を格納するリストを初期化する
         works: list[OpenAlexWork] = []
-        # 各結果アイテムを処理してOpenAlexWorkオブジェクトを作成する。
+        # 各検索結果を処理してOpenAlexWorkに変換する    
         for item in results:
-            # 結果アイテムが辞書型でない場合はスキップする。
             if not isinstance(item, dict):
                 continue
-            # タイトルが存在しない場合はスキップする。
+            # タイトルが存在しない場合はスキップする
             title = item.get("title")
-            # タイトルが文字列でない場合はスキップする。
+            # タイトルが文字列でない場合はスキップする
             if not isinstance(title, str):
                 continue
-            # 論文情報をOpenAlexWorkオブジェクトとしてリストに追加する。
+            # DOIが存在すれば取得する
             works.append(
-                OpenAlexWork(
-                    title=title,
-                    year=item.get("publication_year"),
-                    cited_by_count=item.get("cited_by_count", 0),
-                    doi=item.get("doi"),
-                    url=item.get("id", ""),
-                    abstract=None,
-                )
+                OpenAlexMapper.to_work(item)
             )
-        # 
+        # 変換後の論文リストを返す
         return works

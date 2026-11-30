@@ -1,14 +1,21 @@
 import hashlib
 import httpx
 import json
+import logging
 import uuid
+import pandas as pd
+
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
+from research_agent_mcp.config.settings import Settings
 from research_agent_mcp.models.common import ToolError
-from research_agent_mcp.models.document import DocumentPackageData
+from research_agent_mcp.models.document import (
+    DocumentPackageData,
+    DocumentPackageResponse,
+)
+
+logger = logging.getLogger(__name__)
 
 class DocumentExructService:
     """
@@ -20,12 +27,13 @@ class DocumentExructService:
         docling_url: str
     ) -> None:
         self.docling_url = docling_url.rstrip("/")
+        self.settings = Settings()
 
     def document_exruct(
         self,
         file_path: str,
-        workspace_dir: str = "workspace/documents",
-    ) -> DocumentPackageData:
+        workspace_dir: str = Settings().workspace_root + "/documents",
+    ) -> DocumentPackageResponse:
         # ファイル内容のハッシュからUUIDを生成し、同一内容の文書をキャッシュする
         src = Path(file_path).resolve()
         # 存在確認を先に行い、存在しない場合はハッシュ計算時の例外を避ける
@@ -53,14 +61,18 @@ class DocumentExructService:
                 datapackage_path.read_text(encoding="utf-8")
             )
             # 同一内容の文書は変換済みのdatapackageを再利用する
-            return DocumentPackageData(
-                document_id=doc_uuid,
-                status="cached",
-                output_dir=str(out_dir),
-                datapackage=None,
-                cache_hit=False,
-                reason=None,
-                filepath=None,
+            return DocumentPackageResponse(
+                status="success",
+                data=DocumentPackageData(
+                    document_id=doc_uuid,
+                    status="cached",
+                    output_dir=str(out_dir),
+                    datapackage=None,
+                    cache_hit=True,
+                    reason=None,
+                    filepath=None,
+                    error=None,
+                ),
                 error=None,
             )
         # 変換後のアセットを保存するディレクトリを作成する
@@ -70,11 +82,11 @@ class DocumentExructService:
         # 変換結果からMarkdown、JSON、テキストを取り出す
         document = payload["document"]
         # Doclingの出力形式ごとにデフォルト値を設定し、欠けている項目を補う
-        markdown_content = document.get("md_content", "")
+        markdown_content = document.get("md_content", "") or ""
         # JSONとテキストも同様に、欠けている場合は空の値を補う
-        json_content = document.get("json_content", {})
+        json_content = document.get("json_content", {}) or {}
         # テキストも欠けている場合は空文字列を補う
-        text_content = document.get("text_content", "")
+        text_content = document.get("text_content", "") or ""
         # 変換結果をJSON、Markdown、テキストとして保存する
         (out_dir / "document.json").write_text(
             json.dumps(
@@ -146,14 +158,18 @@ class DocumentExructService:
             encoding="utf-8",
         )
         # 作成したdatapackageと出力先を返す
-        return DocumentPackageData(
-            document_id=doc_uuid,
+        return DocumentPackageResponse(
             status="success",
-            output_dir=str(out_dir),
-            datapackage=datapackage,
-            cache_hit=False,
-            reason=None,
-            filepath=None,
+            data=DocumentPackageData(
+                document_id=doc_uuid,
+                status="success",
+                output_dir=str(out_dir),
+                datapackage=datapackage,
+                cache_hit=False,
+                reason=None,
+                filepath=None,
+                error=None,
+            ),
             error=None,
         )
 
@@ -174,17 +190,21 @@ class DocumentExructService:
             data = [("to_formats", "md"), ("to_formats", "json")]
             # 同じファイルを2つの形式で要求するため、to_formatsをリストで指定する
             with httpx.Client(timeout=600) as client:
+                logger.warning("files=%s", files)
+                logger.warning("data=%s", data)
                 response = client.post(
                     url=url,
                     files=files,
-                    data=data,
+                    #data=data,
                 )
+                logger.warning("response=%s", response)
         # HTTPエラーを例外として扱う
         response.raise_for_status()
         # 変換結果のステータスを確認し、成功または部分成功以外は例外とする
         payload = response.json()
         # 成功と部分成功を許容し、それ以外のステータスは例外とする
         status = payload.get("status")
+        logger.warning("payload.status=%s", payload.get("status"))
         # 変換に失敗した場合は、取得したペイロードを含む例外を送出する
         if status not in {"success", "partial_success"}:
             raise RuntimeError(f"Docling conversion failed: {payload}")

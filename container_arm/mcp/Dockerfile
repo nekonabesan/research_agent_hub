@@ -6,16 +6,49 @@ ENV PYTHONUNBUFFERED=1
 WORKDIR /mcp
 
 RUN apt-get update && apt-get install -y \
-    build-essential \
     curl \
     git \
-    && rm -rf /var/lib/apt/lists/*
+    ca-certificates \
+    fonts-liberation \
+    libasound2 \
+    libatk-bridge2.0-0 \
+    libatk1.0-0 \
+    libcups2 \
+    libdbus-1-3 \
+    libdbus-glib-1-2 \
+    libdrm2 \
+    libgbm1 \
+    libglib2.0-0 \
+    libgtk-3-0 \
+    libnspr4 \
+    libnss3 \
+    libpango-1.0-0 \
+    libpangocairo-1.0-0 \
+    libx11-6 \
+    libx11-xcb1 \
+    libxcb1 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxext6 \
+    libxfixes3 \
+    libxkbcommon0 \
+    libxrandr2 \
+    libxt6 \
+    xdg-utils \
+ && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 COPY mcp/ .
 
 RUN uv sync --no-dev
+
+# Patchright
+RUN uv run patchright install chromium
+RUN uv run patchright install-deps chromium
+
+# Camoufox
+RUN uv run camoufox fetch
 
 EXPOSE 9000
 

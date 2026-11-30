@@ -1,6 +1,7 @@
 from typing import Any
 from fastmcp import FastMCP
 
+from research_agent_mcp.config.settings import Settings
 from research_agent_mcp.models.common import ToolError
 from research_agent_mcp.models.document import DocumentPackageData
 from research_agent_mcp.services.document_exruct_service import DocumentExructService
@@ -25,7 +26,7 @@ def register_document_exruct(
         )
     def document_exruct(
         file_path: str, 
-        workspace_dir: str = "workspace/documents"
+        workspace_dir: str = Settings().workspace_root / "documents",
     ) -> dict[str, Any]:
         """
         ドキュメントを解析し、構造化パッケージを生成

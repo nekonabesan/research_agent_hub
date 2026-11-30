@@ -64,7 +64,7 @@ class DocumentRegistryService:
             status="success",
             document_id=data.document_id,
             resource_path=resource_path,
-            markdown=markdown,
+            markdown=None,
             abstract=None,
             error=None,
         )

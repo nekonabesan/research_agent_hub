@@ -11,7 +11,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from research_agent_mcp.models.common import ToolError
-from research_agent_mcp.models.document import DocumentPackageData
+from research_agent_mcp.models.document import (
+    DocumentPackageData,
+    DocumentPackageResponse,
+)
 from research_agent_mcp.services.document_exruct_service import (
     DocumentExructService,
 )
@@ -60,7 +63,7 @@ class TestDocumentExructService(unittest.TestCase):
             )
             # 変換結果と保存されたデータパッケージを検証する
             self.assertEqual(result.status, "success")
-            datapackage = result.datapackage
+            datapackage = result.data.datapackage
             assert type(datapackage) is dict
             self.assertEqual(datapackage["title"], "sample")
             self.assertEqual(datapackage["source_file"], "sample.pdf")
@@ -134,11 +137,11 @@ class TestDocumentExructService(unittest.TestCase):
                 workspace_dir=tmpdir,
             )
 
-            assert type(first) is DocumentPackageData
-            self.assertEqual(first.status, "success")
+            assert type(first) is DocumentPackageResponse
+            self.assertEqual(first.data.status, "success")
 
-            assert type(second) is DocumentPackageData
-            self.assertEqual(second.status, "cached")
+            assert type(second) is DocumentPackageResponse
+            self.assertEqual(second.data.status, "cached")
 
             self.assertEqual(mock_convert.call_count, 1)
 

@@ -46,7 +46,32 @@ class MCPService:
                         ) as session:
                             await session.initialize()
                             return await operation(session)
+
+        except ChatFailure:
+            raise 
+
+        except asyncio.TimeoutError as error:
+            logger.exception(f"ASYNCIO TIMEOUT: {error}")
+            raise
+
+        except httpx.TimeoutException as error:
+            logger.exception(f"HTTPX TIMEOUT: {error}")
+            raise
+
+        except McpError as error:
+            logger.exception(f"MCP ERROR: {error}")
+            raise
+
+        except ExceptionGroup as error:
+            logger.exception(f"EXCEPTION GROUP: {error}")
+            raise
+
         except Exception as error:
+            logger.exception(f"UNEXPECTED ERROR: {error}")
+            raise
+    """
+        except Exception as error:
+            logger.error(f"MCP request encountered an error: {error}")
             leaves = _leaf_errors(error)
             if len(leaves) == 1 and isinstance(leaves[0], ChatFailure):
                 if leaves[0] is error:
@@ -57,11 +82,13 @@ class MCPService:
                 or isinstance(item, McpError) and item.error.code == httpx.codes.REQUEST_TIMEOUT
                 for item in leaves
             ):
-                logger.warning("MCP request timed out")
-                raise ChatFailure("mcp_timeout", "検索サーバーがタイムアウトしました。", 504, True) from error
+                logger.warning(f"MCP request timed out: {error}")
+                raise ChatFailure("mcp_timeout", f"検索サーバーがタイムアウトしました。 {error}", 504, True) from error
             logger.error("MCP request failed (type=%s)", type(error).__name__)
             raise ChatFailure("mcp_unavailable", "検索サーバーに接続できませんでした。", 503, True) from error
+    """
 
+            
     async def search_tool(
         self,
         list_tools: list[str] | None = None,

@@ -14,16 +14,16 @@ from collections.abc import (
 )
 from unittest.mock import AsyncMock, patch
 
-
+from research_agent_mcp.models.openalex import (
+    OpenAlexSearchMode,
+    OpenAlexError,
+    OpenAlexTimeoutError,
+    OpenAlexWork,
+)
 from research_agent_mcp.services.openalex_service import (
     OpenAlexSearchService,
     OpenAlexSemanticSearchService,
     OpenAlexHybridSearchService,
-    OpenAlexService,
-    OpenAlexWork,
-    OpenAlexSearchMode,
-    OpenAlexTimeoutError,
-    OpenAlexError,
     OpenAlexMapper,
 )
 

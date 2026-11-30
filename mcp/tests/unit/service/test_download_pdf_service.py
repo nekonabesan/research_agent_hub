@@ -1,49 +1,109 @@
 """
 make mcp-test-file tests/unit/service/test_download_pdf_service.py
 """
-import asyncio
-import httpx
-import json
-import os
+
 import tempfile
 import unittest
+from unittest.mock import AsyncMock
 
-from collections.abc import (
-    Awaitable, 
-    Callable, 
-    Sequence
-)
-from unittest.mock import AsyncMock, patch
-
-from research_agent_mcp.models.common import ToolError
-from research_agent_mcp.models.pdf import DownloadPdfData
+from research_agent_mcp.models.request_models import RequestResponse
 from research_agent_mcp.services.download_pdf_service import DownloadPdfService
+from research_agent_mcp.services.request.request_client import (
+    RequestClient,
+    RequestClientError,
+)
 
-class TestDownloadPdfService(unittest.TestCase):
-    def test_download_saves_pdf(self) -> None:
+class TestDownloadPdfService(unittest.IsolatedAsyncioTestCase):
+    async def test_download_saves_pdf(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            service = DownloadPdfService()
-            service.pdf_download_path = directory
+            mock_client = AsyncMock(spec=RequestClient)
             content = b"%PDF-1.4\n"
             url = "https://example.com/paper.pdf"
-            # httpx.Clientをモックし、PDFのContent-Typeと本文を持つレスポンスを返す。
-            with patch(
-                "research_agent_mcp.services.download_pdf_service.httpx.Client"
-            ) as mock_get:
-                mock_get.return_value.__enter__.return_value.get.return_value = httpx.Response(
-                    status_code=200,
-                    headers={"Content-Type": "application/pdf"},
-                    content=content,
-                    request=httpx.Request("GET", url),
-                )
-                result = service.download(url)
-                filepath = result.filepath
-            # 保存先がPDF拡張子で、内容が元のバイト列と一致することを確認する。
+
+            mock_client.download.return_value = RequestResponse(
+                url=url,
+                status_code=200,
+                headers={"content-type": "application/pdf"},
+                content=content,
+            )
+
+            service = DownloadPdfService(request_client=mock_client)
+            service.pdf_download_path = directory
+
+            result = await service.download(url)
+            self.assertIsNone(result.error, msg=f"Actual error: {result.error}")
+            filepath = result.filepath
+
+            self.assertEqual(result.status, "success")
+            self.assertEqual(result.status_code, 200)
+            self.assertIsNone(result.error)
             self.assertIsNotNone(filepath)
             assert filepath is not None
             self.assertTrue(filepath.endswith(".pdf"))
-            self.assertEqual(result.status, "success")
-            self.assertEqual(result.status_code, 200)
             with open(filepath, "rb") as pdf_file:
                 self.assertEqual(pdf_file.read(), content)
-                
+            mock_client.download.assert_awaited_once_with(url)
+
+    async def test_download_http_error_returns_failed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            mock_client = AsyncMock(spec=RequestClient)
+            url = "https://example.com"
+
+            mock_client.download.return_value = RequestResponse(
+                url=url,
+                status_code=404,
+                headers={"content-type": "text/html"},
+                content=b"Not Found",
+            )
+
+            service = DownloadPdfService(request_client=mock_client)
+            service.pdf_download_path = directory
+
+            result = await service.download(url)
+
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(result.status_code, 404)
+            self.assertIsNotNone(result.error)
+            self.assertIsNone(result.filepath)
+
+    async def test_download_invalid_content_type_returns_failed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            mock_client = AsyncMock(spec=RequestClient)
+            url = "https://example.com"
+
+            mock_client.download.return_value = RequestResponse(
+                url=url,
+                status_code=200,
+                headers={"content-type": "text/html"},
+                content=b"<html>Not a PDF</html>",
+            )
+
+            service = DownloadPdfService(request_client=mock_client)
+            service.pdf_download_path = directory
+
+            result = await service.download(url)
+
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(result.status_code, 200)
+            self.assertIsNotNone(result.error)
+            assert result.error is not None
+            self.assertIn("invalid_content_type", result.error.message)
+            self.assertIsNone(result.filepath)
+
+    async def test_download_request_client_error_returns_failed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            mock_client = AsyncMock(spec=RequestClient)
+            url = "https://example.com"
+            mock_client.download.side_effect = RequestClientError("Download timed out")
+
+            service = DownloadPdfService(request_client=mock_client)
+            service.pdf_download_path = directory
+
+            result = await service.download(url)
+
+            self.assertEqual(result.status, "failed")
+            self.assertIsNone(result.status_code)
+            self.assertIsNotNone(result.error)
+            assert result.error is not None
+            self.assertEqual(result.error.message, "Download timed out")
+            self.assertIsNone(result.filepath)

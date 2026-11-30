@@ -24,3 +24,9 @@ export LLM_HOST=0.0.0.0:11434
 
 # デバッグ
 export OLLAMA_DEBUG=INFO
+
+# 【追加推奨】Flash Attentionを有効化（長文処理の高速化とメモリ削減に必須）
+export OLLAMA_FLASH_ATTENTION=1
+
+# 【追加推奨】KVキャッシュを8bit量子化（32kコンテキスト時のメモリ帯域負荷を半減）
+export OLLAMA_KV_CACHE_TYPE=q8_0

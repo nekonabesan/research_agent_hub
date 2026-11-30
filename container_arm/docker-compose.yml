@@ -40,9 +40,9 @@ services:
       DATABASE_URL: "${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}}"
       LLM_HOST: ${LLM_HOST}
       LLM_MODEL: ${LLM_MODEL}
-      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-1200}
       MCP_URL: ${MCP_URL:-http://mcp:9000/mcp}
-      MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-20}
+      MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-1200}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       QDRANT_URL: ${QDRANT_URL}
       LOG_LEVEL: ${LOG_LEVEL}
@@ -109,6 +109,8 @@ services:
       - research_agent_net
 
   mcp:
+    shm_size: "2gb"
+
     depends_on:
       docling:
         condition: service_healthy

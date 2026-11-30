@@ -25,7 +25,7 @@ def register_filesystem_tools(
     # タグはクライアント向けの分類情報であり、書き込み可否は設定値で制御する。
     @mcp.tool(
         name="list_files",
-        description="設定されたワークスペース内のディレクトリ項目を一覧表示します。",
+        description="ホストマシンのディレクトリ項目を一覧表示します。",
         tags={"filesystem", "read-only"},
     )
     def list_files(directory: str = ".") -> ListFilesResponse:

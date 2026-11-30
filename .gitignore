@@ -222,3 +222,4 @@ __marimo__/
 # Local workspace data exposed to filesystem MCP tools
 /mcp-data/*
 !/mcp-data/.gitkeep
+mcp/workspace/

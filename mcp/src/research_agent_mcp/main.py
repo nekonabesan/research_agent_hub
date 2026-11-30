@@ -4,6 +4,7 @@ import logging
 
 from research_agent_mcp.config.settings import Settings
 from research_agent_mcp.services.filesystem_service import FilesystemService
+from research_agent_mcp.services.container_filesystem_service import ContainerFilesystemService
 from research_agent_mcp.services.search_provider import (
     DuckDuckGoSearchProvider,
     SearchProvider,
@@ -22,6 +23,7 @@ from research_agent_mcp.tools.filesystem import register_filesystem_tools
 from research_agent_mcp.tools.websearch import register_websearch_tools
 from research_agent_mcp.tools.download_pdf import register_download_pdf_tools
 from research_agent_mcp.tools.document_exruct import register_document_exruct
+from research_agent_mcp.tools.container_filesystem import register_container_filesystem_tools
 from research_agent_mcp.tools.get_pdf import register_get_pdf_tool
 from research_agent_mcp.tools.openalex import (
     register_openalex_tools, 
@@ -130,6 +132,13 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         download_pdf_service,
         document_exruct_service,
         document_registry_service,
+    )
+
+    # コンテナファイルシステムツールの登録
+    container_filesystem_service = ContainerFilesystemService()
+    register_container_filesystem_tools(
+        mcp=server,
+        service=container_filesystem_service
     )
 
     # health check tool registration

@@ -59,11 +59,8 @@ class Settings(BaseSettings):
     allowed_tools: list[str] = Field(
         default=[
             "websearch", 
-            "searxng", 
-            "list_files",
-            "read_file",
-            "write_file",
-            "openalex_search",
+            "searxng",
+            "read_container_file",
             "openalex_hybrid_search",
             "get_pdf",
         ],
@@ -79,6 +76,10 @@ class Settings(BaseSettings):
     )
     docling_url: str = Field(
         description="Docling Serve APIのベースURL。",
-        default="http://localhost:5001",
+        default="http://docling:5001",
+    )
+    workspace_root: str = Field(
+        default=os.getenv("WORKSPACE_ROOT", "/workspace/"),
+        description="コンテナ内ワークスペースのルートパス。",
     )
     

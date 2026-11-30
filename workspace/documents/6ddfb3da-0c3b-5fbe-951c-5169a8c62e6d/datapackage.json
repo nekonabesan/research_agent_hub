@@ -1,0 +1,29 @@
+{
+  "profile": "data-package",
+  "name": "6ddfb3da-0c3b-5fbe-951c-5169a8c62e6d",
+  "title": "44577760ad7f41718c9c58656afd0be8",
+  "source_file": "44577760ad7f41718c9c58656afd0be8.pdf",
+  "hash_sha256": "946871b34dcd567c362bbccd2ecf7528bfead32f8a6586d00d8b2b95b7a4b330",
+  "outline": [],
+  "resources": [
+    {
+      "name": "canonical",
+      "path": "document.json",
+      "format": "json",
+      "mediatype": "application/json"
+    },
+    {
+      "name": "markdown",
+      "path": "document.md",
+      "format": "md",
+      "mediatype": "text/markdown"
+    },
+    {
+      "name": "text",
+      "path": "document.txt",
+      "format": "txt",
+      "mediatype": "text/plain"
+    }
+  ],
+  "processing_time": 18.571311252999294
+}
