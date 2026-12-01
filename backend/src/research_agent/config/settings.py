@@ -38,6 +38,10 @@ class Settings(BaseSettings):
         default=os.getenv("LOG_LEVEL", "INFO"),
         description="ログレベル。",
     )
+    langgraph_strict_msgpack: bool = Field(
+        default=True,
+        description="LangGraphチェックポイントの厳格なMessagePack復元を有効にする。",
+    )
     max_internal_tool_calls: int = Field(
         default=3,
         ge=1,

@@ -1,10 +1,11 @@
 import asyncio
+import httpx
 import logging
+
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
 from typing import TypeVar
 
-import httpx
 from mcp import ClientSession, McpError
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import CallToolResult, Tool
@@ -27,15 +28,34 @@ def _leaf_errors(error: Exception) -> list[Exception]:
 
 
 class MCPService:
-    """許可されたWeb検索だけをStreamable HTTP経由で利用する。"""
+    """
+    許可されたWeb検索だけをStreamable HTTP経由で利用する。
+    """
 
-    async def _request(self, operation: Callable[[ClientSession], Awaitable[T]]) -> T:
+    async def _request(
+        self, 
+        operation: Callable[[ClientSession], 
+        Awaitable[T]]
+    ) -> T:
+        """
+        MCPセッションを用いて指定された操作を実行する。
+
+        Args:
+            operation: ClientSession を引数に取り、非同期で結果を返すコール可能オブジェクト。
+
+        Returns:
+            操作の結果。
+
+        Raises:
+            ChatFailure: 操作中に発生した各種エラー。
+        """
         try:
             # セッションの生成から終了まで同一タスクで行い、接続も確実に解放する。
             async with asyncio.timeout(settings.mcp_timeout_seconds):
                 async with httpx.AsyncClient(
                     timeout=settings.mcp_timeout_seconds, follow_redirects=True
                 ) as http_client:
+                    # Streamable HTTPクライアントを用いてMCPセッションを確立する。
                     async with streamable_http_client(
                         settings.mcp_url, http_client=http_client
                     ) as (reader, writer, _):
@@ -46,53 +66,42 @@ class MCPService:
                         ) as session:
                             await session.initialize()
                             return await operation(session)
-
-        except ChatFailure:
-            raise 
-
+        except ChatFailure as error:
+            logger.exception(f"CHAT FAILURE OCCURRED: {error}")
+            raise ChatFailure("chat_failure", f"チャットで障害が発生しました: {error}", 500, True) from error
         except asyncio.TimeoutError as error:
             logger.exception(f"ASYNCIO TIMEOUT: {error}")
-            raise
-
+            raise ChatFailure("asyncio_timeout", f"非同期処理がタイムアウトしました: {error}", 504, True) from error
         except httpx.TimeoutException as error:
             logger.exception(f"HTTPX TIMEOUT: {error}")
-            raise
-
+            raise ChatFailure("httpx_timeout", f"HTTPXでタイムアウトしました: {error}", 504, True) from error
         except McpError as error:
             logger.exception(f"MCP ERROR: {error}")
-            raise
-
+            raise ChatFailure("mcp_error", f"MCPでエラーが発生しました: {error}", 500, True) from error
         except ExceptionGroup as error:
             logger.exception(f"EXCEPTION GROUP: {error}")
-            raise
-
+            raise ChatFailure("exception_group", f"例外グループが発生しました: {error}", 500, True) from error
         except Exception as error:
             logger.exception(f"UNEXPECTED ERROR: {error}")
-            raise
-    """
-        except Exception as error:
-            logger.error(f"MCP request encountered an error: {error}")
-            leaves = _leaf_errors(error)
-            if len(leaves) == 1 and isinstance(leaves[0], ChatFailure):
-                if leaves[0] is error:
-                    raise
-                raise leaves[0] from error
-            if any(
-                isinstance(item, (TimeoutError, httpx.TimeoutException))
-                or isinstance(item, McpError) and item.error.code == httpx.codes.REQUEST_TIMEOUT
-                for item in leaves
-            ):
-                logger.warning(f"MCP request timed out: {error}")
-                raise ChatFailure("mcp_timeout", f"検索サーバーがタイムアウトしました。 {error}", 504, True) from error
-            logger.error("MCP request failed (type=%s)", type(error).__name__)
-            raise ChatFailure("mcp_unavailable", "検索サーバーに接続できませんでした。", 503, True) from error
-    """
+            raise ChatFailure("unexpected_error", f"予期しないエラーが発生しました: {error}", 500, True) from error
 
             
     async def search_tool(
         self,
         list_tools: list[str] | None = None,
     ) -> list[dict[str, object]]:
+        """
+        指定されたツールのリストに基づいて、利用可能なツールを検索する。
+
+        Args:
+            list_tools: 許可されたツールの名前のリスト。Noneの場合は全てのツールを許可する。
+
+        Returns:
+            利用可能なツールの情報を含む辞書のリスト。
+
+        Raises:
+            ChatFailure: ツールの検索中に発生した各種エラー。
+        """
         # 指定されたツールのリストをセットに変換する。
         allowed = set(list_tools or [])
         logger.warning("ALLOWED TOOLS=%s", allowed)
@@ -163,7 +172,19 @@ class MCPService:
         tool_name: str,
         arguments: Mapping[str, object],
     ) -> dict[str, object]:
+        """
+        指定されたツールを呼び出す。
 
+        Args:
+            tool_name: 呼び出すツールの名前。
+            arguments: ツールに渡す引数のマッピング。
+
+        Returns:
+            ツールの実行結果を含む辞書。
+
+        Raises:
+            ChatFailure: ツールの呼び出し中に発生した各種エラー。
+        """
         async def call(
             session: ClientSession,
         ) -> CallToolResult:
@@ -200,6 +221,18 @@ class MCPService:
         self,
         arguments: Mapping[str, object],
     ) -> SearchResponse:
+        """
+        Web検索を実行する。
+
+        Args:
+            arguments: Web検索ツールに渡す引数のマッピング。
+
+        Returns:
+            Web検索の結果を含む SearchResponse オブジェクト。
+
+        Raises:
+            ChatFailure: Web検索中に発生した各種エラー。
+        """
         # Web検索ツールの引数を検証する
         try:
             validated = WebSearchArguments.model_validate(

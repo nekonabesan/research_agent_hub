@@ -187,15 +187,19 @@ class DocumentExructService:
             # 同じファイルを2つの形式で要求するため、to_formatsをリストで指定する
             files = {"files": (src.name, fp, "application/octet-stream")}
             # 同じファイルを2つの形式で要求するため、to_formatsをリストで指定する
-            data = [("to_formats", "md"), ("to_formats", "json")]
+            data = [
+                ("to_formats", "md"),
+                ("to_formats", "json"),
+                ("do_formula_enrichment", "true"),
+            ]
             # 同じファイルを2つの形式で要求するため、to_formatsをリストで指定する
-            with httpx.Client(timeout=600) as client:
+            with httpx.Client(timeout=self.settings.llm_timeout_seconds) as client:
                 logger.warning("files=%s", files)
                 logger.warning("data=%s", data)
                 response = client.post(
                     url=url,
                     files=files,
-                    #data=data,
+                    data=data,
                 )
                 logger.warning("response=%s", response)
         # HTTPエラーを例外として扱う
