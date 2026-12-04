@@ -1,53 +1,69 @@
 import json
 import logging
+from typing import Literal
+
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.output_parsers import PydanticOutputParser
 from pydantic import BaseModel, Field
 
-from research_agent.models.agents.state import ResearchGraphState, RouteType
+from research_agent.models.agents.state import ResearchGraphState
 
 logger = logging.getLogger(__name__)
 
 
-class SupervisorDecision(BaseModel):
-    """Supervisorによる次のアクションの判断結果。"""
+class SubTask(BaseModel):
+    """並列スポーンする個別の調査タスク。"""
 
-    reasoning: str = Field(
-        description="このルートを選択した簡潔な思考プロセス。"
-    )
-    next_route: RouteType = Field(
-        description="次に実行すべきルート。'research', 'web', 'direct' のいずれか。"
+    route: Literal["research", "web"] = Field(
+        description="タスクを実行するエージェント種別。学術論文なら 'research'、Web検索なら 'web'。"
     )
     instruction: str = Field(
-        description="次のエージェントへの具体的な調査指示。'direct' の場合は完了理由。"
+        description="このエージェントが単独で完結して実行できる具体的な調査指示（論文タイトル/IDや検索クエリを明記）。"
+    )
+
+
+class SupervisorDecision(BaseModel):
+    """Supervisorによるタスク分割・スポーン判断の結果。"""
+
+    reasoning: str = Field(
+        description="なぜこのタスク分割（または完了判断）を行ったかの簡潔な思考プロセス。"
+    )
+    tasks: list[SubTask] = Field(
+        default_factory=list,
+        description=(
+            "並列実行する個別タスクのリスト（最大3件まで）。"
+            "すでに十分な情報が揃っている場合や、検索不要で直接回答できる場合は空リスト [] を返す。"
+        ),
     )
 
 
 class Supervisor:
-    """ローカルLLM（Ollama / Strata）対応の動的ルーティングSupervisor。"""
+    """ローカルLLM対応のタスク分割・並列スポーン型オーケストレーター。"""
 
     SYSTEM_PROMPT = """あなたはリサーチチームのSupervisorです。
-ユーザーのリクエストとこれまでの調査結果を分析し、次に取るべき最適なアクションを決定してください。
+ユーザーのリクエストとこれまでの調査結果を分析し、次に並列実行すべき調査タスクリスト（tasks）を決定してください。
 
-## 選択可能なルート
-- "research": 学術論文、技術仕様、専門知識の調査が必要な場合
-- "web": 最新ニュース、トレンド、一般的なWeb情報が必要な場合
-- "direct": すでに回答に十分な情報が集まっている場合、または検索不要な質問の場合
+## エージェントの役割
+- "research": 学術論文の検索（openalex_hybrid_search）、PDFダウンロード（get_pdf）、本文読解
+- "web": 最新ニュース、トレンド、実装事例、一般Web情報の検索（websearch）
 
-## 判断ルール
-1. 同じ調査を何度も繰り返さないでください。
-2. 1回の調査で情報が不足している場合は、別のルートや別の観点で補完してください。
-3. 必ず以下のJSONフォーマットのみを出力してください。余計な解説は不要です。
+## タスク分割のルール（重要）
+1. 複数の論文を深掘りする場合や複数の検索観点がある場合は、**論文1本ごと・検索テーマごとに個別の SubTask に分割**して `tasks` に列挙してください（各エージェントが並列起動します）。
+2. 1回のスポーンで生成するタスクは**最大3件まで**に絞ってください。
+3. **【検索クエリ英語化ルール】** `"research"` タスクの `instruction` を作成する際は、ユーザーからの質問が日本語であっても、**OpenAlex検索用のキーワード・論文タイトル・著者名は必ず英語表記に翻訳・変換して指定**してください（例: `Search OpenAlex for "Tailoring Solution Accuracy for Fast Whole-body Model Predictive Control of Legged Robots Khazoom" and extract equations`）。日本語の検索キーワードを指示に含めないでください。
+4. まだ具体的な論文が特定できていない初回ターンは、まず英語キーワードによる検索タスクで候補を洗い出し、次のターンで有望な論文ごとに個別読解タスクをスポーンしてください。
+5. 同じ調査を何度も繰り返さないでください。
+6. すでに回答に十分な情報が集まっている場合、または外部調査が不要な場合は `tasks` を空リスト `[]` にしてください。
+7. 必ず以下のJSONフォーマットのみを出力してください。余計な解説は不要です。
 
 {format_instructions}
 """
 
+
     def __init__(self, llm: BaseChatModel) -> None:
         self.llm = llm
-        # ローカルLLMでのパース成功率を高めるため PydanticOutputParser を併用
         self.parser = PydanticOutputParser(pydantic_object=SupervisorDecision)
-        # JSONモードが使える場合は有効化（使えないサーバーでも動作するようフォールバック可能）
         try:
             self.structured_llm = llm.with_structured_output(
                 SupervisorDecision,
@@ -59,6 +75,7 @@ class Supervisor:
             self._use_native_structured = False
 
     def _build_context(self, state: ResearchGraphState) -> str:
+        """現在のStateからSupervisorの判断材料となる文脈を構築する。"""
         request = state.get("request", {})
         agent_outputs = state.get("agent_outputs", [])
         error = state.get("error")
@@ -77,14 +94,13 @@ class Supervisor:
         if error:
             parts.append(
                 f"### 直前のエラー\n{json.dumps(error, ensure_ascii=False)}\n"
-                "※エラーを考慮し、別ルートで再試行するか 'direct' で終了するか判断してください。"
+                "※エラーを考慮し、別ルートで再試行するか tasks=[] で終了するか判断してください。"
             )
 
         return "\n\n".join(parts)
 
-
     async def decide(self, state: ResearchGraphState) -> SupervisorDecision:
-        """現在のStateをもとに次のルートと指示を決定する。"""
+        """現在のStateをもとに次にスポーンするタスクリストを決定する。"""
         system_prompt = self.SYSTEM_PROMPT.format(
             format_instructions=self.parser.get_format_instructions()
         )
@@ -102,16 +118,15 @@ class Supervisor:
                 decision = self.parser.parse(str(raw_response.content))
 
             logger.info(
-                "Supervisor decision: route=%s, reasoning=%s",
-                decision.next_route,
+                "Supervisor decision: tasks_count=%d, reasoning=%s",
+                len(decision.tasks),
                 decision.reasoning,
             )
             return decision
 
         except Exception:
-            logger.exception("Supervisorの判断またはJSONパースに失敗しました。'direct'へフォールバックします。")
+            logger.exception("Supervisorの判断またはJSONパースに失敗しました。tasks=[] へフォールバックします。")
             return SupervisorDecision(
-                reasoning="ローカルLLMの出力パースまたは推論に失敗したため安全側へ倒します。",
-                next_route="direct",
-                instruction="ルーティング判断エラーのため直接応答へ移行します。",
+                reasoning="ローカルLLMの出力パースまたは推論に失敗したため完了へ進みます。",
+                tasks=[],
             )

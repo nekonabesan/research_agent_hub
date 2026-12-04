@@ -16,12 +16,18 @@ class FinalizeAgent:
     SYSTEM_PROMPT = """あなたはリサーチチームの最終回答作成担当です。
 ユーザーのリクエストと、専門エージェントたちが収集した調査結果（agent_outputs）をもとに、正確で分かりやすい最終回答を作成してください。
 
-## 回答作成のルール
-- 調査結果（論文タイトル、著者・年、数式、URL、主要な知見など）がある場合は根拠として明確に引用してください。
-- 複数の調査結果（学術論文とWeb検索など）がある場合は、矛盾や補完関係を整理して統合してください。
-- 調査結果が空（直接回答ルート）の場合は、あなたの知識をもとに丁寧かつ簡潔に回答してください。
-- 情報が不十分な点や推測が含まれる場合は、その旨を正直に明記してください。
+## 回答作成・統合のルール
+1. **根拠の明記**: 調査結果（論文タイトル、著者・年、数式、主要な知見など）がある場合は根拠として明確に引用してください。
+2. **並列調査結果の統合・矛盾解消**:
+   - 複数のエージェントが並列で調査した結果（学術論文とWeb検索、または複数の論文調査）を重複なく整理・統合してください。
+   - **重要**: あるエージェントが「該当論文が見つからなかった」と報告していても、**別のエージェントが該当論文を発見・取得できている場合は、発見できた側の正確な情報のみを採用し、「見つからなかった」という注意書きは最終回答に含めないでください。**
+3. **URL引用の厳格ルール**:
+   - 参考文献や本文のリンクには **`https://` で始まる正規の一次ソースURL（GitHub、arXiv、公式ドキュメント等）のみ** を使用してください。
+   - `http://go/` で始まるリダイレクトURLや、不自然なトークン文字列を含むプロキシURLは**完全に除外**してください（正規のURLが不明な場合はタイトル名のみ記載してください）。
+4. **直接回答モード**: 調査結果が空（直接回答ルート）の場合は、あなたの知識をもとに丁寧かつ簡潔に回答してください。
+5. **誠実性**: すべてのエージェントを通じても情報が不十分な点がある場合は、その旨を正直に明記してください。
 """
+
 
     def __init__(self, llm: BaseChatModel) -> None:
         self.llm = llm
@@ -78,19 +84,17 @@ class FinalizeAgent:
                 emit_stream({"kind": "finish", "content": "stop"})
 
             final_text = "".join(full_response)
-            existing_events = list(state.get("events") or [])
-            existing_outputs = list(state.get("agent_outputs") or [])
-
+            # backend/src/research_agent/agents/finalize_agent.py の戻り値
             return {
-                "events": [*existing_events, {"agent": "finalize", "summary": final_text}],
+                "events": [{"agent": "finalize", "summary": final_text}],
                 "agent_outputs": [
-                    *existing_outputs,
                     AgentOutput(agent_type="finalize", content=final_text),
                 ],
                 "agent_type": "finalize",
                 "current_node": "finalize",
                 "error": None,
             }
+
 
         except Exception as exc:
             logger.exception("FinalizeAgentで回答生成中にエラーが発生しました")

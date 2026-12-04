@@ -7,8 +7,8 @@ import pytest
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from research_agent.agents.supervisor import Supervisor, SupervisorDecision
-from research_agent.models.agents.state import ResearchGraphState
+from research_agent.agents.supervisor import SubTask, Supervisor, SupervisorDecision
+from research_agent.models.agents.state import AgentOutput, ResearchGraphState
 
 
 @pytest.fixture
@@ -25,105 +25,88 @@ def mock_llm() -> MagicMock:
 def base_state() -> ResearchGraphState:
     """テスト用の初期グラフ状態。"""
     return {
-        "request": {"query": "最新のLLMマルチエージェント論文を調査して"},
+        "request": {"query": "ヒューマノイドのNMPC制御論文を複数比較して"},
         "events": [],
         "error": None,
-        "route": "direct",
         "agent_type": "supervisor",
         "current_node": "start",
+        "route": "direct",
+        "tool_budget": 5,
+        "agent_outputs": [],
     }
 
 
 class TestSupervisor:
-    """Supervisorクラスのユニットテスト。"""
+    """並列スポーン対応 Supervisor クラスのユニットテスト。"""
 
     @pytest.mark.asyncio
-    async def test_decide_routes_to_research(
+    async def test_decide_returns_multiple_subtasks(
         self,
         mock_llm: MagicMock,
         base_state: ResearchGraphState,
     ) -> None:
-        """学術調査が必要なリクエストに対して 'research' を返すこと。"""
+        """複数の論文読解タスクを並列スポーン用の SubTask リストとして返せること。"""
         expected_decision = SupervisorDecision(
-            reasoning="学術論文の調査が求められているため",
-            next_route="research",
-            instruction="arXivから最新のLLMマルチエージェント論文を検索する",
+            reasoning="候補論文が2本見つかったため、論文ごとに個別エージェントを並列起動する",
+            tasks=[
+                SubTask(route="research", instruction="arXiv:2407.10789 の数式とADMM手法を抽出する"),
+                SubTask(route="research", instruction="arXiv:2309.06586 のWhole-Body MPC手法を抽出する"),
+            ],
         )
         mock_llm.with_structured_output.return_value.ainvoke.return_value = expected_decision
 
         supervisor = Supervisor(llm=mock_llm)
         decision = await supervisor.decide(base_state)
 
-        assert decision == expected_decision
-        assert decision.next_route == "research"
-        mock_llm.with_structured_output.return_value.ainvoke.assert_awaited_once()
+        assert len(decision.tasks) == 2
+        assert decision.tasks[0].route == "research"
+        assert "2407.10789" in decision.tasks[0].instruction
+        assert "2309.06586" in decision.tasks[1].instruction
 
     @pytest.mark.asyncio
-    async def test_decide_routes_to_web_when_research_is_insufficient(
+    async def test_decide_includes_agent_outputs_and_error_in_context(
         self,
         mock_llm: MagicMock,
         base_state: ResearchGraphState,
     ) -> None:
-        """既存の調査結果（events）を踏まえて追加の 'web' 調査を選択できること。"""
-        state_with_events: ResearchGraphState = {
+        """過去の agent_outputs と直前の error がプロンプト文脈に含まれてLLMへ渡されること。"""
+        state_with_history: ResearchGraphState = {
             **base_state,
-            "events": [{"source": "research", "summary": "2024年の基礎論文のみ発見"}],
-        }
-        expected_decision = SupervisorDecision(
-            reasoning="最新の実装トレンドはWeb検索で補完する必要があるため",
-            next_route="web",
-            instruction="2025年〜2026年のLangGraphマルチエージェント最新事例を検索する",
-        )
-        mock_llm.with_structured_output.return_value.ainvoke.return_value = expected_decision
-
-        supervisor = Supervisor(llm=mock_llm)
-        decision = await supervisor.decide(state_with_events)
-
-        assert decision.next_route == "web"
-
-        # LLMに渡されたプロンプトに過去のeventsが含まれていることを検証
-        called_messages = mock_llm.with_structured_output.return_value.ainvoke.call_args[0][0]
-        assert isinstance(called_messages[0], SystemMessage)
-        assert isinstance(called_messages[1], HumanMessage)
-        assert "2024年の基礎論文のみ発見" in called_messages[1].content
-
-    @pytest.mark.asyncio
-    async def test_decide_includes_error_context(
-        self,
-        mock_llm: MagicMock,
-        base_state: ResearchGraphState,
-    ) -> None:
-        """直前のエラー情報がプロンプト文脈に含まれてLLMへ渡されること。"""
-        state_with_error: ResearchGraphState = {
-            **base_state,
+            "agent_outputs": [
+                AgentOutput(agent_type="research", content="論文Aの要旨とURLを取得済み")
+            ],
             "error": {
                 "code": "timeout",
-                "message": "arXiv API timeout",
+                "message": "arXiv PDF fetch timeout",
                 "status": 504,
                 "retryable": True,
             },
         }
         expected_decision = SupervisorDecision(
-            reasoning="論文APIがタイムアウトしたためWeb検索で代替する",
-            next_route="web",
-            instruction="Web検索で関連論文の情報を取得する",
+            reasoning="PDF取得がタイムアウトしたためWeb検索で代替情報を収集する",
+            tasks=[SubTask(route="web", instruction="MIT Humanoid NMPC ADMM の解説記事を検索")],
         )
         mock_llm.with_structured_output.return_value.ainvoke.return_value = expected_decision
 
         supervisor = Supervisor(llm=mock_llm)
-        decision = await supervisor.decide(state_with_error)
+        decision = await supervisor.decide(state_with_history)
 
-        assert decision.next_route == "web"
+        assert len(decision.tasks) == 1
+        assert decision.tasks[0].route == "web"
+
         called_messages = mock_llm.with_structured_output.return_value.ainvoke.call_args[0][0]
-        assert "arXiv API timeout" in called_messages[1].content
+        assert isinstance(called_messages[0], SystemMessage)
+        assert isinstance(called_messages[1], HumanMessage)
+        assert "論文Aの要旨とURLを取得済み" in called_messages[1].content
+        assert "arXiv PDF fetch timeout" in called_messages[1].content
 
     @pytest.mark.asyncio
-    async def test_decide_fallback_to_direct_on_exception(
+    async def test_decide_fallback_to_empty_tasks_on_exception(
         self,
         mock_llm: MagicMock,
         base_state: ResearchGraphState,
     ) -> None:
-        """LLMの推論やパースで例外が発生した場合、安全に 'direct' へフォールバックすること。"""
+        """LLMの推論やパースで例外が発生した場合、安全に tasks=[] へフォールバックすること。"""
         mock_llm.with_structured_output.return_value.ainvoke.side_effect = RuntimeError(
             "Local LLM connection refused"
         )
@@ -131,23 +114,21 @@ class TestSupervisor:
         supervisor = Supervisor(llm=mock_llm)
         decision = await supervisor.decide(base_state)
 
-        assert decision.next_route == "direct"
-        assert "エラー" in decision.instruction
+        assert decision.tasks == []
+        assert "失敗" in decision.reasoning
 
     @pytest.mark.asyncio
     async def test_decide_fallback_parser_when_native_structured_output_unsupported(
         self,
         base_state: ResearchGraphState,
     ) -> None:
-        """with_structured_output が未対応のモデルでも PydanticOutputParser 経由でパースできること。"""
+        """with_structured_output が未対応でも PydanticOutputParser 経由でパースできること。"""
         llm = MagicMock(spec=BaseChatModel)
         llm.with_structured_output.side_effect = NotImplementedError("json_mode not supported")
         llm.ainvoke = AsyncMock(
             return_value=AIMessage(
                 content=(
-                    '{"reasoning": "一般的な質問のため直接回答可能", '
-                    '"next_route": "direct", '
-                    '"instruction": "直接回答を生成する"}'
+                    '{"reasoning": "十分な情報が揃ったため完了とする", "tasks": []}'
                 )
             )
         )
@@ -155,6 +136,5 @@ class TestSupervisor:
         supervisor = Supervisor(llm=llm)
         decision = await supervisor.decide(base_state)
 
-        assert decision.next_route == "direct"
-        assert decision.reasoning == "一般的な質問のため直接回答可能"
-        llm.ainvoke.assert_awaited_once()
+        assert decision.tasks == []
+        assert decision.reasoning == "十分な情報が揃ったため完了とする"

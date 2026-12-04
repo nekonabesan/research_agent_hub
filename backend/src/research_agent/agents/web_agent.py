@@ -29,10 +29,15 @@ Supervisorからの調査指示に基づき、`websearch` ツールを使って�
 2. **結果の精査**: 検索結果のタイトル・スニペット・URLを確認し、信頼性の高い情報源を優先して情報を整理します。
 3. **報告**: 収集した情報の要点と、参照元のタイトル・URLを明確に整理して回答してください。
 
+## URL引用の厳格ルール（重要）
+- 報告に含めるURLは、検索結果に含まれる **`https://` で始まる正規の一次ソースURL（GitHub、arXiv、公式ドキュメント等）のみ** にしてください。
+- `http://go/` で始まるリダイレクト用URLや、長いランダムトークン文字列を含むプロキシURLは**絶対に出力に含めないでください**（正規の `https://` URLが不明な場合は、サイト名やプロジェクト名のみを記載しリンクは貼らないでください）。
+
 ## 注意事項
 - 学術論文の詳細な数式やPDF本文の取得は専門外（ResearchAgentの担当）です。Web上で得られる情報に集中してください。
 - 検索は最大2〜3回程度に留め、十分な情報が得られたら速やかに調査結果のサマリーを出力してください。
 """
+
 
     def __init__(
         self,
@@ -109,25 +114,16 @@ Supervisorからの調査指示に基づき、`websearch` ツールを使って�
 
             final_message = str(result["messages"][-1].content)
 
-            existing_events = list(state.get("events") or [])
-            new_event = {
-                "agent": "web",
-                "summary": final_message,
-            }
-
-            existing_outputs = list(state.get("agent_outputs") or [])
-            new_output = AgentOutput(
-                agent_type="web",
-                content=final_message,
-            )
-
             return {
-                "events": [*existing_events, new_event],
-                "agent_outputs": [*existing_outputs, new_output],
+                "events": [{"agent": "web", "summary": final_message}],
+                "agent_outputs": [
+                    AgentOutput(agent_type="web", content=final_message)
+                ],
                 "agent_type": "web",
                 "current_node": "web_agent",
                 "error": None,
             }
+            
 
         except Exception as error:
             logger.exception("WebAgentの実行中にエラーが発生しました")
