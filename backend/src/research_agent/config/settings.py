@@ -17,6 +17,18 @@ class Settings(BaseSettings):
         default=1200, gt=0,
         description="LLMへのタイムアウト時間（秒）。",
     )
+    database_url: str = Field(
+        default="postgresql+asyncpg://postgres:postgres@db:5432/research_agent",
+        description="アプリケーションとLangGraph Checkpointerで共有するPostgreSQL接続URL。",
+    )
+    langgraph_enabled: bool = Field(
+        default=True,
+        description="LangGraphによる補完オーケストレーションを有効にする。",
+    )
+    langgraph_checkpoint_schema: str = Field(
+        default="public",
+        description="LangGraphチェックポイントテーブルを配置するPostgreSQLスキーマ。",
+    )
     mcp_url: str = Field(
         default=f"http://mcp:9000/mcp",
         description="MCPの接続URL。",

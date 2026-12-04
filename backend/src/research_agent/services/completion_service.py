@@ -2,15 +2,20 @@ import json
 import uuid
 import logging
 
-logger = logging.getLogger(__name__)
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import (
+    AsyncGenerator, 
+    AsyncIterator,
+    Iterator,
+)
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal, Protocol
 
+from langgraph.config import get_stream_writer
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from ollama import ChatResponse, Message
 
-from research_agent.config.settings import settings
 from research_agent.services.chat_service import SYSTEM_PROMPT
+from research_agent.config.settings import settings
 from research_agent.models.openai_chat import (
     ChatCompletionRequest,
     FunctionCall,
@@ -22,7 +27,20 @@ from research_agent.services.errors import ChatFailure
 from research_agent.services.llm_service import LLMService
 from research_agent.services.mcp_service import MCPService
 from research_agent.services.tool_context import ToolContextStore, context_token
+from research_agent.agents.graph import ResearchGraph
 
+logger = logging.getLogger(__name__)
+
+
+class CompiledGraphProtocol(Protocol):
+    def astream(
+        self,
+        input: dict[str, Any],
+        config: dict[str, Any] | None = None,
+        *,
+        stream_mode: str | list[str] = "values",
+    ) -> AsyncIterator[Any]:
+        ...
 
 @dataclass
 class CompletionEvent:
@@ -33,15 +51,254 @@ class CompletionEvent:
 
 
 class CompletionService:
+    _LANGGRAPH_CONFIG_KEY = "configurable"
+    _LANGGRAPH_THREAD_KEY = "thread_id"
+
     def __init__(
         self,
         llm: LLMService,
         mcp: MCPService,
         contexts: ToolContextStore,
+        graph: CompiledGraphProtocol | None = None,
     ) -> None:
         self.llm = llm
         self.mcp = mcp
         self.contexts = contexts
+        self.graph = graph
+
+
+    async def _graph_runner(
+        self,
+        request: dict[str, object],
+    ) -> dict[str, object]:
+        """
+        LangGraphから既存の補完処理を呼び出す
+
+        Args:
+            request (dict[str, object]): 補完リクエストを含む辞書
+        Returns:
+            dict[str, object]: 補完イベントとエラー情報を含む辞書
+        """
+        logger.warning("GRAPH RUNNER START")
+        completion_data = request.get("completion")
+        message_data = request.get("messages")
+        tools_data = request.get("tools")
+        # completion、messages、toolsの型を検証する
+        if not isinstance(completion_data, dict):
+            return {
+                "events": [],
+                "error": {
+                    "code": "invalid_completion",
+                    "message": "completion is invalid",
+                },
+            }
+        if not isinstance(message_data, list):
+            return {
+                "events": [],
+                "error": {
+                    "code": "invalid_messages",
+                    "message": "messages is invalid",
+                },
+            }
+        if not isinstance(tools_data, list):
+            return {
+                "events": [],
+                "error": {
+                    "code": "invalid_tools",
+                    "message": "tools is invalid",
+                },
+            }
+        # リクエストデータをモデルへ変換する
+        completion = ChatCompletionRequest.model_validate(completion_data)
+        messages = [
+            Message.model_validate(message) if isinstance(message, dict) else message
+            for message in message_data
+        ]
+        # ストリームライターを取得し、イベント収集用のリストを初期化する
+        writer = get_stream_writer()
+        events: list[dict[str, object]] = []
+        # 既存の補完処理を実行し、イベントを収集・即時配信
+        async for event in self.complete(
+            completion,
+            messages,
+            tools_data,
+        ):
+            serialized = self._serialize_event(event)
+            events.append(serialized)
+            # 1. グラフ完了を待たずにリアルタイムでイベントを送出
+            writer(serialized)
+        # 2. Checkpointerでの永続化用に全イベント履歴をステートへ返す
+        return {
+            "events": events,
+            "error": None,
+        }
+    
+
+    def set_checkpointer(
+        self, 
+        checkpointer: BaseCheckpointSaver[Any] | None,
+    ) -> bool:
+        """
+        FastAPIのlifespanで作成したSaverを補完グラフへ接続する
+
+        Args:
+            checkpointer (BaseCheckpointSaver[Any] | None): 補完グラフに接続するSaver
+        Returns:
+            bool: Checkpointerを接続した場合はTrue、接続しない場合はFalse。
+        """
+        logger.warning(
+            "CHECKPOINTER INITIALIZED=%s",
+            checkpointer is not None,
+        )
+        if checkpointer is None:
+            # テストやLANGGRAPH_ENABLED=falseでは既存ループをそのまま使う。
+            self.graph = None
+            return False
+        # 既存の補完処理を実行するランナーをLangGraphに接続する
+        self.graph = ResearchGraph(
+            self._graph_runner,
+            checkpointer,
+        ).compile()
+        return True
+
+    def _serialize_event(
+        self, 
+        event: CompletionEvent,
+    ) -> dict[str, object]:
+        """
+        CompletionEventを辞書形式へ変換する。
+
+        Args:
+            event (CompletionEvent): チャット補完のイベント。
+        Returns:
+            dict[str, object]: 補完イベントの辞書データ。
+        """
+        return {
+            "kind": event.kind,
+            "content": event.content,
+            "calls": [call.model_dump() for call in event.calls or []],
+            "usage": event.usage,
+        }
+    
+    def _deserialize_event(
+        self, 
+        item: dict[str, object]
+    ) -> CompletionEvent | None:
+        """
+        辞書形式のイベントデータをCompletionEventへ変換する。
+
+        Args:
+            item (dict[str, object]): 補完イベントの辞書データ。
+        Returns:
+            CompletionEvent | None: 有効な補完イベント。無効な場合はNone。
+        """
+        kind = item.get("kind")
+        if kind not in {"content", "tools", "finish"}:
+            return None
+        raw_calls = item.get("calls")
+        calls = (
+            [ToolCall.model_validate(c) for c in raw_calls if isinstance(c, dict)]
+            if isinstance(raw_calls, list)
+            else None
+        )
+        return CompletionEvent(
+            kind=kind,
+            content=str(item.get("content", "")),
+            calls=calls,
+            usage=item.get("usage") if isinstance(item.get("usage"), dict) else None,
+        )
+
+    async def execute_graph(
+        self,
+        completion: ChatCompletionRequest,
+        messages: list[Message],
+        tools: list[dict[str, object]],
+        thread_id: str,
+    ) -> AsyncGenerator[CompletionEvent, None]:
+        """
+        LangGraphの永続スレッド上で補完を実行し、既存のCompletionEventへ戻す。
+
+        Args:
+            completion (ChatCompletionRequest): チャット補完リクエスト。
+            messages (list[Message]): 初期メッセージのリスト。
+            tools (list[dict[str, object]]): 使用可能なツールのリスト。
+            thread_id (str): LangGraphのスレッドID。
+
+        Yields:
+            CompletionEvent: チャット補完のイベント。
+        """
+        logger.warning(
+            "LANGGRAPH ENABLED=%s",
+            self.graph is not None,
+        )
+        logger.warning(
+            "LANGGRAPH THREAD=%s",
+            thread_id,
+        )
+        # グラフが未設定の場合は通常の補完処理を実行
+        if self.graph is None:
+            async for event in self.complete(completion, messages, tools):
+                yield event
+            return
+        # グラフ実行用の初期ステートを構築
+        initial_state = {
+            "request": {
+                "completion": completion.model_dump(exclude_none=True),
+                "messages": [m.model_dump(exclude_none=True) for m in messages],
+                "tools": tools,
+            },
+            "events": [],
+            "error": None,
+        }
+        # スレッドIDを指定してLangGraphの実行設定を構築
+        config = {
+            self._LANGGRAPH_CONFIG_KEY: {
+                self._LANGGRAPH_THREAD_KEY: thread_id,
+            },
+        }
+        # 最終ステートを保持する変数を初期化
+        final_state: dict[str, Any] | None = None
+        # custom(即時イベント) と values(ノード完了後のステート) の両方を受信
+        async for mode, chunk in self.graph.astream(
+            initial_state,
+            config=config,
+            stream_mode=["custom", "values"],
+        ):
+            # 即時イベントは既存のCompletionEventへ変換して返す
+            if mode == "custom" and isinstance(chunk, dict):
+                event = self._deserialize_event(chunk)
+                if event is not None:
+                    yield event
+            elif mode == "values" and isinstance(chunk, dict):
+                final_state = chunk
+        logger.warning(
+            "LANGGRAPH RESULT KEYS=%s",
+            list(final_state.keys()) if final_state is not None else [],
+        )
+        # 1. 最終ステート自体が受信できなかった場合
+        if final_state is None:
+            raise ChatFailure(
+                "langgraph_missing_state",
+                "LangGraphから最終状態を受信できませんでした。",
+                500,
+                False,
+            )
+        # 2. 最終ステートにエラーが記録されている場合
+        error = final_state.get("error")
+        if isinstance(error, dict):
+            code = str(error.get("code", "langgraph_execution_failed"))
+            message = str(error.get("message", "LangGraphによる処理に失敗しました。"))
+            status = int(error.get("status", 500))
+            retryable = bool(error.get("retryable", True))
+            raise ChatFailure(code, message, status, retryable)
+        # 3. 結果のeventsフィールドがリストでない場合（元のainvoke実装と同等の検証）
+        if not isinstance(final_state.get("events"), list):
+            raise ChatFailure(
+                "langgraph_invalid_result",
+                "LangGraphから不正な結果が返されました。",
+                500,
+                False,
+            )
 
     async def _messages(
         self,

@@ -4,16 +4,18 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from research_agent.config.settings import settings
+from research_agent.agents.llm_factory import create_llm 
 from research_agent.models.openai_chat import ChatCompletionRequest
-from research_agent.services.completion_service import CompletionEvent, CompletionService
+from research_agent.services.completion_service import CompletionService
 from research_agent.services.errors import ChatFailure
 from research_agent.services.llm_service import LLMService
 from research_agent.services.mcp_service import MCPService
 from research_agent.services.tool_context import ToolContextStore
+from research_agent.services.research_graph_service import ResearchGraphService
 from research_agent.services.open_web_ui.chat_service import (
     ChatService as OpenWebUIChatService
 )
@@ -28,7 +30,12 @@ router = APIRouter()
 open_web_ui_model_service = OpenWebUIModelService()
 open_web_ui_chat_service = OpenWebUIChatService()
 # Completion Service
-completion_service = CompletionService(LLMService(), MCPService(), ToolContextStore())
+completion_service = CompletionService(
+    LLMService(),
+    MCPService(),
+    ToolContextStore(),
+)
+research_graph_service = ResearchGraphService(llm=create_llm())
 
 def openai_error(message: str, code: str, status: int, param: str | None = None) -> JSONResponse:
     error_type = "invalid_request_error" if status < 500 else "server_error"
@@ -51,90 +58,269 @@ async def chat() -> JSONResponse:
     return JSONResponse(await open_web_ui_chat_service.health())
 
 @router.post("/v1/chat/completions", response_model=None)
-async def chat_completions(completion: ChatCompletionRequest) -> JSONResponse | StreamingResponse:
-    if completion.model != settings.llm_model:
-        return openai_error("The requested model is not available.", "model_not_found", 404, "model")
-    try:
-        # 完了サービス向けのメッセージやツールを準備する
-        messages, tools = await completion_service.prepare(completion)
-        logger.warning("TOOLS=%s", tools)
-        logger.warning("PREPARED MESSAGES=%s", messages)
-        events = completion_service.complete(completion, messages, tools)
-        first = await anext(events)
-    except ChatFailure as error:
-        logger.warning("Chat request failed (code=%s)", error.code)
-        return openai_error(error.message, error.code, error.http_status)
+async def chat_completions(
+    completion: ChatCompletionRequest,
+    request: Request,
+) -> StreamingResponse:
+    """
+    OpenWebUIのチャット補完をストリーミングで返す。
 
+    Args:
+        completion (ChatCompletionRequest): チャット補完リクエスト
+        request (Request): FastAPIのリクエストオブジェクト
+    Returns:
+        StreamingResponse: チャット補完のストリーミングレスポンス
+    """
+    # モデルが設定されているか確認
+    if completion.model != settings.llm_model:
+        raise ChatFailure(
+            code="model_not_found",
+            message="The requested model is not available.",
+            http_status=404,
+        )
+    # 初期メッセージと使用可能なツールを準備
+    messages, tools = await completion_service.prepare(completion)
+    # 使用可能なツールと初期メッセージをログに出力
+    logger.warning("TOOLS=%s", tools)
+    logger.warning("PREPARED MESSAGES=%s", messages)
+    # スレッドIDを生成または取得
+    thread_id = (
+        request.headers.get("x-langgraph-thread-id")
+        or f"chat-{uuid.uuid4().hex}"
+    )
+    # 補完IDと作成時刻を生成
     completion_id = f"chatcmpl-{uuid.uuid4().hex}"
     created = int(time.time())
-    base = {"id": completion_id, "created": created, "model": completion.model}
-
-    async def all_events() -> AsyncIterator[CompletionEvent]:
+    # 基本情報を設定
+    base = {
+        "id": completion_id,
+        "created": created,
+        "model": completion.model,
+    }
+    # チャット補完のストリーミングレスポンスを生成
+    async def chunks() -> AsyncIterator[str]:
+        # チャンクを生成する内部関数を定義
+        def chunk(
+            delta: dict[str, object],
+            finish_reason: str | None = None,
+        ) -> str:
+            # チャンクのペイロードを作成
+            payload = {
+                **base,
+                "object": "chat.completion.chunk",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": delta,
+                        "finish_reason": finish_reason,
+                    }
+                ],
+            }
+            # チャンクをJSON形式で返す
+            return (
+                f"data: "
+                f"{json.dumps(payload, ensure_ascii=False)}"
+                f"\n\n"
+            )
+        # 補完の実行を開始
         try:
-            yield first
-            async for event in events:
-                yield event
-        finally:
-            await events.aclose()
-
-    if completion.stream:
-        async def chunks() -> AsyncIterator[str]:
-            def chunk(delta: dict[str, object], finish_reason: str | None = None) -> str:
-                payload = {
-                    **base, "object": "chat.completion.chunk",
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+            # 最初のチャンクとしてアシスタントの役割を送信
+            yield chunk(
+                {
+                    "role": "assistant",
+                    "content": "",
                 }
-                return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-
-            try:
-                yield chunk({"role": "assistant", "content": ""})
-                async for event in all_events():
-                    if event.kind == "content":
-                        yield chunk({"content": event.content})
-                    elif event.kind == "tools":
-                        yield chunk({"tool_calls": [
-                            {"index": index, **call.model_dump()} for index, call in enumerate(event.calls or [])
-                        ]})
-                    else:
-                        yield chunk({}, event.content)
-                        if completion.stream_options and completion.stream_options.include_usage:
-                            usage = {**base, "object": "chat.completion.chunk", "choices": [], "usage": event.usage}
-                            yield f"data: {json.dumps(usage, ensure_ascii=False)}\n\n"
-            except ChatFailure as error:
-                logger.warning("Chat stream failed (code=%s)", error.code)
-                payload = {"error": {"message": error.message, "type": "server_error", "code": error.code}}
-                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-                return
-            finally:
-                await events.aclose()
+            )
+            # 補完を実行し、イベントを逐次処理
+            async for event in completion_service.execute_graph(
+                completion=completion,
+                messages=messages,
+                tools=tools,
+                thread_id=thread_id,
+            ):
+                if event.kind == "content":
+                    # コンテンツイベントのチャンクを生成
+                    yield chunk({"content": event.content})
+                elif event.kind == "tools":
+                    # ツール呼び出しイベントのチャンクを生成
+                    yield chunk(
+                        {
+                            "tool_calls": [
+                                {
+                                    "index": index,
+                                    **call.model_dump(),
+                                }
+                                for index, call in enumerate(
+                                    event.calls or []
+                                )
+                            ]
+                        }
+                    )
+                elif event.kind == "finish":
+                    # 補完終了イベントのチャンクを生成
+                    yield chunk(
+                        {},
+                        finish_reason=event.content,
+                    )
+                    # 使用状況情報を含める場合のチャンクを生成
+                    if (
+                        completion.stream_options
+                        and completion.stream_options.include_usage
+                        and event.usage
+                    ):
+                        # 使用状況情報を含むチャンクのペイロードを生成
+                        usage_payload = {
+                            **base,
+                            "object": "chat.completion.chunk",
+                            "choices": [],
+                            "usage": event.usage,
+                        }
+                        # 使用状況情報のチャンクを生成
+                        yield (
+                            f"data: "
+                            f"{json.dumps(usage_payload, ensure_ascii=False)}"
+                            f"\n\n"
+                        )
+        except ChatFailure as error:
+            logger.warning(
+                "Chat stream failed (code=%s)",
+                error.code,
+            )
+            payload = {
+                # エラー情報を含むチャンクを生成
+                "error": {
+                    "message": error.message,
+                    "type": "server_error",
+                    "code": error.code,
+                }
+            }
+            # エラー情報のチャンクを生成
+            yield (
+                f"data: "
+                f"{json.dumps(payload, ensure_ascii=False)}"
+                f"\n\n"
+            )
+        finally:
+            # ストリームの終了を示すチャンクを生成
             yield "data: [DONE]\n\n"
+    # StreamingResponseを返す
+    return StreamingResponse(
+        chunks(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache"},
+    )
 
-        return StreamingResponse(chunks(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
-    content = ""
-    calls = []
-    finish_reason = "stop"
-    usage = None
-    try:
-        async for event in all_events():
-            if event.kind == "content":
-                content += event.content
-            elif event.kind == "tools":
-                calls = [call.model_dump() for call in event.calls or []]
-            else:
-                finish_reason = event.content
-                usage = event.usage
-    except ChatFailure as error:
-        logger.warning("Chat request failed (code=%s)", error.code)
-        return openai_error(error.message, error.code, error.http_status)
-    message: dict[str, object] = {"role": "assistant", "content": content or None}
-    if calls:
-        message["tool_calls"] = calls
-    return JSONResponse(content={
-        **base, "object": "chat.completion",
-        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
-        "usage": usage,
-    })
+@router.post("/v1/agents/research", response_model=None)
+async def research_agents(
+    completion: ChatCompletionRequest,
+    request: Request,
+) -> StreamingResponse:
+    """
+    LangGraphマルチエージェントによる自律リサーチ補完をストリーミングで返す。
+    """
+    if completion.model != settings.llm_model:
+        raise ChatFailure(
+            code="model_not_found",
+            message="The requested model is not available.",
+            http_status=404,
+        )
+
+    if research_graph_service is None:
+        raise ChatFailure(
+            code="research_graph_unavailable",
+            message="ResearchGraphService is not initialized.",
+            http_status=503,
+        )
+
+    messages, tools = await completion_service.prepare(completion)
+    thread_id = (
+        request.headers.get("x-langgraph-thread-id")
+        or f"research-{uuid.uuid4().hex}"
+    )
+    completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+    created = int(time.time())
+    base = {
+        "id": completion_id,
+        "created": created,
+        "model": completion.model,
+    }
+
+    async def chunks() -> AsyncIterator[str]:
+        def chunk(
+            delta: dict[str, object],
+            finish_reason: str | None = None,
+        ) -> str:
+            payload = {
+                **base,
+                "object": "chat.completion.chunk",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": delta,
+                        "finish_reason": finish_reason,
+                    }
+                ],
+            }
+            return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+        try:
+            yield chunk({"role": "assistant", "content": ""})
+
+            async for event in research_graph_service.execute(
+                completion=completion,
+                messages=messages,
+                tools=tools,
+                thread_id=thread_id,
+            ):
+                if event.kind == "content":
+                    yield chunk({"content": event.content})
+                elif event.kind == "tools":
+                    yield chunk(
+                        {
+                            "tool_calls": [
+                                {
+                                    "index": index,
+                                    **call.model_dump(),
+                                }
+                                for index, call in enumerate(event.calls or [])
+                            ]
+                        }
+                    )
+                elif event.kind == "finish":
+                    yield chunk({}, finish_reason=event.content)
+                    if (
+                        completion.stream_options
+                        and completion.stream_options.include_usage
+                        and event.usage
+                    ):
+                        usage_payload = {
+                            **base,
+                            "object": "chat.completion.chunk",
+                            "choices": [],
+                            "usage": event.usage,
+                        }
+                        yield f"data: {json.dumps(usage_payload, ensure_ascii=False)}\n\n"
+        except ChatFailure as error:
+            logger.warning("Research stream failed (code=%s)", error.code)
+            payload = {
+                "error": {
+                "message": error.message,
+                "type": "server_error",
+                "code": error.code,
+                }
+            }
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        finally:
+            yield "data: [DONE]\n\n"
+    return StreamingResponse(
+        chunks(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+
 
 @router.get("/v1/chats")
 async def get_list_chats() -> JSONResponse:
