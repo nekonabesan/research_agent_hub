@@ -200,11 +200,16 @@ class SearXNGSearchProvider:
         for result in payload["results"][:max_results]:
             if not isinstance(result, dict):
                 continue
+            url = _as_text(result.get("url"))
+            if "/go/v1/" in url or len(url) > 200:
+                url = ""
+
             results.append(
                 SearchResultItem(
-                    title=_as_text(result.get("title")),
-                    url=_as_text(result.get("url")),
-                    snippet=_as_text(result.get("content")),
+                    title=_as_text(result.get("title"))[:200],
+                    url=url,
+                    snippet=_as_text(result.get("content"))[:500],
                 )
             )
         return results
+

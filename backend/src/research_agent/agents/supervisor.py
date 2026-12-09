@@ -45,7 +45,7 @@ class Supervisor:
 ユーザーのリクエストとこれまでの調査結果を分析し、次に並列実行すべき調査タスクリスト（tasks）を決定してください。
 
 ## エージェントの役割
-- "research": 学術論文の検索（openalex_hybrid_search）、PDFダウンロード（get_pdf）、本文読解
+- "research": 学術論文の検索（search_papers）、PDFダウンロード（get_pdf）、本文読解
 - "web": 最新ニュース、トレンド、実装事例、一般Web情報の検索（websearch）
 
 ## タスク分割のルール（重要）
@@ -58,6 +58,7 @@ class Supervisor:
 7. 必ず以下のJSONフォーマットのみを出力してください。余計な解説は不要です。
 
 {format_instructions}
+
 """
 
 
@@ -84,10 +85,10 @@ class Supervisor:
 
         if agent_outputs:
             summaries = "\n\n".join(
-                f"[{idx}] ({out.agent_type}): {out.content}"
+                f"[{idx}] ({out.agent_type}): {out.get_summary(max_chars=500)}"
                 for idx, out in enumerate(agent_outputs, start=1)
             )
-            parts.append(f"### これまでの調査結果（{len(agent_outputs)}件）\n{summaries}")
+            parts.append(f"### これまでの調査結果サマリー（{len(agent_outputs)}件）\n{summaries}")
         else:
             parts.append("### これまでの調査結果\nまだ調査は実行されていません。")
 
@@ -98,6 +99,7 @@ class Supervisor:
             )
 
         return "\n\n".join(parts)
+
 
     async def decide(self, state: ResearchGraphState) -> SupervisorDecision:
         """現在のStateをもとに次にスポーンするタスクリストを決定する。"""

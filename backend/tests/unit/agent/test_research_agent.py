@@ -12,13 +12,17 @@ from research_agent.agents.research_agent import (
     ALLOWED_RESEARCH_TOOLS,
     ResearchAgent,
 )
-from research_agent.models.agents.state import ResearchGraphState
+from research_agent.models.agents.state import AgentOutput, ResearchGraphState
 
 
 def _create_dummy_tool(name: str) -> MagicMock:
     """指定した名前を持つダミーのBaseToolモックを生成する。"""
     tool = MagicMock(spec=BaseTool)
+    tool = MagicMock(spec=BaseTool)
     tool.name = name
+    tool.description = f"Description for {name}"
+    tool.args_schema = None
+    tool.ainvoke = AsyncMock(return_value="mock response")
     return tool
 
 
@@ -36,7 +40,7 @@ def all_mcp_tools() -> list[MagicMock]:
         "list_files",
         "read_file",
         "websearch",
-        "openalex_search",
+        "search_papers",
         "openalex_hybrid_search",
         "get_pdf",
         "list_container_files",
@@ -50,7 +54,7 @@ def base_state() -> ResearchGraphState:
     """テスト用の初期グラフ状態。"""
     return {
         "request": {"query": "マルチエージェントの協調制御に関する最新研究"},
-        "instruction": "openalex_hybrid_searchで論文を検索し、重要論文の要約を作成してください",
+        "instruction": "search_papersで論文を検索し、重要論文の要約を作成してください",
         "events": [{"agent": "web", "summary": "事前のWeb調査結果"}],
         "error": None,
         "route": "research",
@@ -74,13 +78,13 @@ class TestResearchAgent:
         filtered_names = {tool.name for tool in filtered}
         assert filtered_names == ALLOWED_RESEARCH_TOOLS
         assert "websearch" not in filtered_names
-        assert "openalex_search" not in filtered_names
+        assert "openalex_hybrid_search" not in filtered_names
         assert "read_file" not in filtered_names
 
     @pytest.mark.asyncio
     @patch("research_agent.agents.research_agent.create_react_agent")
     @patch("research_agent.agents.research_agent.MultiServerMCPClient")
-    async def test_run_executes_react_agent_and_appends_event(
+    async def test_run_executes_react_agent_and_returns_own_delta(
         self,
         mock_mcp_client_cls: MagicMock,
         mock_create_react_agent: MagicMock,
@@ -88,50 +92,41 @@ class TestResearchAgent:
         all_mcp_tools: list[MagicMock],
         base_state: ResearchGraphState,
     ) -> None:
-        """正常系: MCPツールを取得してReActエージェントを実行し、既存のeventsに結果が追記されること。"""
-        # 1. MultiServerMCPClient の async with コンテキストをモック化
+        """正常系: ReActエージェントを実行し、自身の調査結果のみを返すこと。"""
         mock_client_instance = MagicMock()
         mock_client_instance.get_tools = AsyncMock(return_value=all_mcp_tools)
-        mock_mcp_client_cls.return_value.__aenter__ = AsyncMock(
-            return_value=mock_client_instance
-        )
-        mock_mcp_client_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+        mock_mcp_client_cls.return_value = mock_client_instance
 
-        # 2. create_react_agent が返すコンパイル済みグラフの ainvoke をモック化
+        summary = "Multi-Agent Coordination (2025) を確認しました。"
+        content = "論文調査の詳細な結果です。"
         mock_react_graph = MagicMock()
         mock_react_graph.ainvoke = AsyncMock(
             return_value={
                 "messages": [
                     HumanMessage(content="prompt"),
-                    AIMessage(content="論文調査の結果: Multi-Agent Coordination (2025) を確認しました。"),
+                    AIMessage(content=f"<summary>{summary}</summary><content>{content}</content>"),
                 ]
             }
         )
         mock_create_react_agent.return_value = mock_react_graph
 
-        # 実行
         research_agent = ResearchAgent(llm=mock_llm, mcp_url="http://mcp:9000/mcp")
         result = await research_agent.run(base_state)
 
-        # 検証: 戻り値のState更新内容
         assert result["agent_type"] == "research"
         assert result["current_node"] == "research_agent"
         assert result["error"] is None
-        assert len(result["events"]) == 2
-        assert result["events"][0] == {"agent": "web", "summary": "事前のWeb調査結果"}
-        assert result["events"][1] == {
-            "agent": "research",
-            "summary": "論文調査の結果: Multi-Agent Coordination (2025) を確認しました。",
-        }
+        assert result["events"] == [{"agent": "research", "summary": summary}]
+        assert result["agent_outputs"] == [
+            AgentOutput(agent_type="research", content=content, summary=summary)
+        ]
 
-        # 検証: create_react_agent に渡されたツールが4つに絞られていること
         passed_tools = mock_create_react_agent.call_args.kwargs["tools"]
         assert {t.name for t in passed_tools} == ALLOWED_RESEARCH_TOOLS
 
-        # 検証: プロンプトにSupervisorの指示が含まれ、recursion_limitが設定されていること
         invoke_args, invoke_kwargs = mock_react_graph.ainvoke.call_args
         sent_prompt = invoke_args[0]["messages"][0].content
-        assert "openalex_hybrid_searchで論文を検索し" in sent_prompt
+        assert "search_papersで論文を検索し" in sent_prompt
         assert invoke_kwargs["config"]["recursion_limit"] == 12
 
     @pytest.mark.asyncio
@@ -148,10 +143,7 @@ class TestResearchAgent:
         mock_client_instance.get_tools = AsyncMock(
             return_value=[_create_dummy_tool("health"), _create_dummy_tool("websearch")]
         )
-        mock_mcp_client_cls.return_value.__aenter__ = AsyncMock(
-            return_value=mock_client_instance
-        )
-        mock_mcp_client_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+        mock_mcp_client_cls.return_value = mock_client_instance
 
         research_agent = ResearchAgent(llm=mock_llm, mcp_url="http://mcp:9000/mcp")
         result = await research_agent.run(base_state)
@@ -171,10 +163,11 @@ class TestResearchAgent:
         base_state: ResearchGraphState,
     ) -> None:
         """異常系: MCPサーバーへの接続自体が失敗した場合、クラッシュせずGraphError形式を返すこと。"""
-        mock_mcp_client_cls.return_value.__aenter__ = AsyncMock(
+        mock_client_instance = MagicMock()
+        mock_client_instance.get_tools = AsyncMock(
             side_effect=ConnectionError("Failed to connect to http://mcp:9000/mcp")
         )
-        mock_mcp_client_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+        mock_mcp_client_cls.return_value = mock_client_instance
 
         research_agent = ResearchAgent(llm=mock_llm, mcp_url="http://mcp:9000/mcp")
         result = await research_agent.run(base_state)

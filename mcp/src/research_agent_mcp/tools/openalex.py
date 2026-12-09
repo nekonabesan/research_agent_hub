@@ -76,8 +76,8 @@ def register_openalex_hybrid_search_tool(
             len(result.papers),
         )
 
-        logger.warning(
-            "papers_repr=%r",
-            result.papers,
-        )
+        #logger.warning(
+        #    "papers_repr=%r",
+        #    result.papers,
+        #)
         return result

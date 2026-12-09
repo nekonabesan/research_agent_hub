@@ -57,7 +57,7 @@ async def chat() -> JSONResponse:
     """
     return JSONResponse(await open_web_ui_chat_service.health())
 
-@router.post("/v1/chat/completions", response_model=None)
+#@router.post("/v1/chat/completions", response_model=None)
 async def chat_completions(
     completion: ChatCompletionRequest,
     request: Request,
@@ -211,7 +211,8 @@ async def chat_completions(
     )
 
 
-@router.post("/v1/agents/research", response_model=None)
+#@router.post("/v1/agents/research", response_model=None)
+@router.post("/v1/chat/completions", response_model=None)
 async def research_agents(
     completion: ChatCompletionRequest,
     request: Request,
@@ -219,18 +220,20 @@ async def research_agents(
     """
     LangGraphマルチエージェントによる自律リサーチ補完をストリーミングで返す。
     """
-    if completion.model != settings.llm_model:
-        raise ChatFailure(
-            code="model_not_found",
-            message="The requested model is not available.",
-            http_status=404,
-        )
+    #if completion.model != settings.llm_model:
+    #    raise ChatFailure(
+    #        code="model_not_found",
+    #        message="The requested model is not available.",
+    #        http_status=404,
+    #        retryable=False,
+    #    )
 
     if research_graph_service is None:
         raise ChatFailure(
             code="research_graph_unavailable",
             message="ResearchGraphService is not initialized.",
             http_status=503,
+            retryable=False,
         )
 
     messages, tools = await completion_service.prepare(completion)

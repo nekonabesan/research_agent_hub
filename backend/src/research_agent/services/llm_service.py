@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from collections.abc import AsyncIterator
 from datetime import datetime, UTC
 from typing import Any
@@ -28,6 +29,27 @@ class LLMService:
     """
     OpenAI互換API（Ollama / Strata）との非同期通信と障害分類を担当する。
     """
+
+    def resolve_llm_config(
+        model: str | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> tuple[str, str, str]:
+        """モデル名・ベースURL・APIキーを一元的に解決する。"""
+        resolved_model = model or settings.llm_model
+        resolved_host = (base_url or settings.llm_host).rstrip("/")
+        resolved_base_url = (
+            resolved_host if resolved_host.endswith("/v1") else f"{resolved_host}/v1"
+        )
+        resolved_api_key = (
+            api_key
+            or settings.llm_api_key
+            or os.getenv("LLM_API_KEY")
+            or os.getenv("API_KEY")
+            or "local-llm"
+        )
+        return resolved_model, resolved_base_url, resolved_api_key
+
 
     def _build_base_url(self) -> str:
         """
@@ -219,7 +241,7 @@ class LLMService:
                 asyncio.timeout(settings.llm_timeout_seconds),
                 AsyncOpenAI(
                     base_url=self._build_base_url(),
-                    api_key="local-llm",
+                    api_key=settings.llm_api_key or "local-llm",
                     timeout=settings.llm_timeout_seconds,
                 ) as client,
             ):
@@ -276,7 +298,7 @@ class LLMService:
                 asyncio.timeout(settings.llm_timeout_seconds),
                 AsyncOpenAI(
                     base_url=self._build_base_url(),
-                    api_key="local-llm",
+                    api_key=settings.llm_api_key or "local-llm",
                     timeout=settings.llm_timeout_seconds,
                 ) as client,
             ):

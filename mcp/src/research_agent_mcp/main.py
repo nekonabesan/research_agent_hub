@@ -15,12 +15,15 @@ from research_agent_mcp.services.openalex_service import (
     OpenAlexSearchService,
     OpenAlexHybridSearchService,
 )
+
 from research_agent_mcp.services.websearch_service import WebSearchService
 from research_agent_mcp.services.download_pdf_service import DownloadPdfService
 from research_agent_mcp.services.document_exruct_service import DocumentExructService
 from research_agent_mcp.services.document_registry_service import DocumentRegistryService
+from research_agent_mcp.services.search_papers_service import SearchPapersService
 from research_agent_mcp.tools.filesystem import register_filesystem_tools
 from research_agent_mcp.tools.websearch import register_websearch_tools
+from research_agent_mcp.tools.search_papers import register_search_papers_tool
 from research_agent_mcp.tools.download_pdf import register_download_pdf_tools
 from research_agent_mcp.tools.document_exruct import register_document_exruct
 from research_agent_mcp.tools.container_filesystem import register_container_filesystem_tools
@@ -65,7 +68,10 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         "research-agent-mcp",
         instructions=(
             "ファイル操作は設定済みワークスペース内に限定されます。"
-            "パスはワークスペースからの相対パスで指定してください。"
+            "パスはワークスペースからの相対パスで指定してください。\n"
+            "【検索ツールの使い分け】\n"
+            "- 学術論文の検索・調査・レビューには必ず `search_papers` を使用してください（`websearch` は使わないこと）。\n"
+            "- 一般的なWeb情報やニュースの検索には `websearch` を使用してください。"
         ),
     )
 
@@ -91,23 +97,26 @@ def create_server(settings: Settings | None = None) -> FastMCP:
         api_key=settings.openalex_api_key,
         transport=None,
     )
-    register_openalex_tools(
-        server, 
-        openalex_service
-    )
+    #register_openalex_tools(
+    #    server, 
+    #    openalex_service
+    #)
 
     # Semantic Search含むOpenAlexハイブリッド検索ツールの登録
-    openalex_hybrid_search_service = OpenAlexHybridSearchService(
-        search_service=OpenAlexSearchService(
-            timeout_seconds=30,
-            api_key=settings.openalex_api_key,
-            transport=None,
-        )
-    )
-    register_openalex_hybrid_search_tool(
-        server,
-        openalex_hybrid_search_service
-    )
+    #openalex_hybrid_search_service = OpenAlexHybridSearchService(
+    #    search_service=OpenAlexSearchService(
+    #        timeout_seconds=30,
+    #        api_key=settings.openalex_api_key,
+    #        transport=None,
+    #    )
+    #)
+    #register_openalex_hybrid_search_tool(
+    #    server,
+    #    openalex_hybrid_search_service
+    #)
+
+    # 論文検索ツールの登録
+    register_search_papers_tool(server)
 
     # PDFダウンロードツールの登録
     download_pdf_service = DownloadPdfService()

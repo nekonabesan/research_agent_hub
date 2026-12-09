@@ -96,7 +96,7 @@ class OpenAlexSearchService:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.timeout_seconds = timeout_seconds
-        self.api_key = api_key
+        self.api_key = api_key or os.getenv("OPEN_ALEX_API_KEY") or None
         self.transport = transport
 
     async def search(
@@ -131,16 +131,40 @@ class OpenAlexSearchService:
             params["api_key"] = self.api_key
         # OpenAlex APIにリクエストを送信する
         try:
-            # OpenAlex APIに接続してレスポンスを取得する
             async with httpx.AsyncClient(
                 timeout=self.timeout_seconds,
                 transport=self.transport,
             ) as client:
-                # OpenAlex APIにGETリクエストを送信する
                 response = await client.get(
                     f"{self.OPEN_ALEX_BASE_URL}/works",
                     params=params,
                 )
+                # 【追加】429 レート制限時はLLMが状況を理解できるメッセージを返す
+                if response.status_code == 429:
+                    retry_after = response.headers.get("Retry-After")
+                    detail = ""
+                    try:
+                        # エラーレスポンスのJSONから詳細メッセージを取得する
+                        err_json = response.json()
+                        # message、error、meta.noticeの順に詳細メッセージを取得する
+                        detail = (
+                            err_json.get("message")
+                            or err_json.get("error")
+                            or err_json.get("meta", {}).get("notice", "")
+                        )
+                    except ValueError:
+                        detail = response.text[:200]
+                    msg = "OpenAlex API rate limit exceeded (HTTP 429)."
+                    if retry_after:
+                        # Retry-Afterヘッダーがある場合は待機時間を案内する
+                        msg += f" Retry after {retry_after} seconds."
+                    if detail:
+                        # エラー詳細がある場合はメッセージに追加する
+                        msg += f" Details: {detail}"
+                    else:
+                        # エラー詳細がない場合は代替ソースの利用を案内する
+                        msg += " Daily free budget exhausted or too many requests; do not retry immediately and use alternative sources (e.g., arXiv)."
+                    raise OpenAlexError(msg)
                 # ステータスコードが200でない場合は例外を発生させる
                 response.raise_for_status()
                 # レスポンスのJSONペイロードを取得する
@@ -229,12 +253,20 @@ class OpenAlexHybridSearchService:
             mode=OpenAlexSearchMode.KEYWORD,
             limit=limit,
         )
-        # セマンティック検索を実行する
-        semantic_results = await self.search_service.search(
-            query=query,
-            mode=OpenAlexSearchMode.SEMANTIC,
-            limit=limit,
-        )
+        # セマンティック検索を実行する（無料枠上限の429やタイムアウト時はキーワード検索のみへフォールバック）
+        try:
+            semantic_results = await self.search_service.search(
+                query=query,
+                mode=OpenAlexSearchMode.SEMANTIC,
+                limit=limit,
+            )
+        except OpenAlexError as error:
+            logger.warning(
+                "Semantic search failed (falling back to keyword search only): %s",
+                error,
+            )
+            semantic_results = []
+
         # キーワード検索結果とセマンティック検索結果をマージする
         merged: dict[str, OpenAlexWork] = {}
         # 各論文を処理してマージする

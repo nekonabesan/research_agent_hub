@@ -9,6 +9,9 @@ from research_agent.models.agents.state import AgentOutput, ResearchGraphState
 
 logger = logging.getLogger(__name__)
 
+MAX_AGENT_OUTPUT_CHARS = 10000
+TOTAL_OUTPUT_BUDGET_CHARS = 24000
+
 
 class FinalizeAgent:
     """収集されたすべての AgentOutput を統合し、最終回答をストリーミング生成するエージェント。"""
@@ -41,8 +44,15 @@ class FinalizeAgent:
         parts = [f"### ユーザーリクエスト\n{request}"]
 
         if agent_outputs:
+            per_item_limit = min(
+                MAX_AGENT_OUTPUT_CHARS,
+                max(2000, TOTAL_OUTPUT_BUDGET_CHARS // len(agent_outputs)),
+            )
             formatted_outputs = "\n\n".join(
-                f"#### [{idx}] 担当エージェント: {out.agent_type}\n{out.content}"
+                (
+                    f"#### [{idx}] 担当エージェント: {out.agent_type}"
+                    f"\n{out.content[:per_item_limit]}"
+                )
                 for idx, out in enumerate(agent_outputs, start=1)
             )
             parts.append(f"### 収集された調査結果一覧\n{formatted_outputs}")
@@ -56,6 +66,7 @@ class FinalizeAgent:
             )
 
         return "\n\n".join(parts)
+
 
     async def run(
         self,

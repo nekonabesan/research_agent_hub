@@ -28,7 +28,7 @@ SYSTEM_PROMPT = """
 
 以下の手順を厳守すること。
 
-1. openalex_hybrid_search を実行する。
+1. search_papers を実行する。
 2. 検索結果の上位10件を確認する。
 3. 各論文について pdf_url の有無を確認する。
 4. pdf_url が存在する場合は get_pdf を実行する。
@@ -51,7 +51,7 @@ get_pdf の結果が以下の場合
 
 上記のいずれかに該当した場合は read_container_file を実行してはいけない。
 
-その場合は openalex_hybrid_search の Abstract・タイトル・メタデータのみを利用して回答すること。
+その場合は search_papers の Abstract・タイトル・メタデータのみを利用して回答すること。
 
 # ファイルアクセスルール
 

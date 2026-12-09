@@ -19,6 +19,10 @@ class Settings(BaseSettings):
         default="0.0.0.0",
         description="コンテナ内でMCPサーバーが待ち受けるアドレス。",
     )
+    llm_timeout_seconds: float = Field(
+        default=1200, gt=0,
+        description="LLMへのタイムアウト時間（秒）。",
+    )
     port: int = Field(
         default=9000,
         ge=1,
@@ -51,6 +55,10 @@ class Settings(BaseSettings):
         default=os.getenv("OPEN_ALEX_API_KEY"),
         description="OpenAlex APIキー。",
     )
+    arxiv_base_url: AnyHttpUrl = Field(
+        default=os.getenv("ARXIV_BASE_URL", "https://export.arxiv.org"),
+        description="arXiv APIのベースURL。",
+    )
     max_internal_tool_calls: int = Field(
         default=3,
         ge=1,
@@ -61,7 +69,7 @@ class Settings(BaseSettings):
             "websearch", 
             "searxng",
             "read_container_file",
-            "openalex_hybrid_search",
+            "search_papers",
             "get_pdf",
         ],
         description="許可されている内部ツールのリスト。",

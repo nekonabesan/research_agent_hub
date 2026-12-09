@@ -1,7 +1,7 @@
 
 import os
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings
 
 
@@ -12,6 +12,10 @@ class Settings(BaseSettings):
     )
     llm_model: str = Field(
         description="使用するLLMモデル。",
+    )
+    llm_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("LLM_API_KEY", "API_KEY"),
     )
     llm_timeout_seconds: float = Field(
         default=1200, gt=0,
@@ -64,7 +68,7 @@ class Settings(BaseSettings):
             "read_container_file", 
             "websearch", 
             "searxng",
-            "openalex_hybrid_search",
+            "search_papers",
             "get_pdf",
         ],
         description="許可されている内部ツールのリスト。",

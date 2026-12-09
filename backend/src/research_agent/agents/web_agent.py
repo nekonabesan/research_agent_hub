@@ -8,11 +8,11 @@ from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.prebuilt import create_react_agent
 
+from research_agent.agents.output_parser import parse_agent_response
 from research_agent.models.agents.state import AgentOutput, ResearchGraphState
 
 logger = logging.getLogger(__name__)
 
-# WebAgentに許可するMCPツールのみをホワイトリスト定義
 ALLOWED_WEB_TOOLS = {
     "websearch",
 }
@@ -36,8 +36,16 @@ Supervisorからの調査指示に基づき、`websearch` ツールを使って�
 ## 注意事項
 - 学術論文の詳細な数式やPDF本文の取得は専門外（ResearchAgentの担当）です。Web上で得られる情報に集中してください。
 - 検索は最大2〜3回程度に留め、十分な情報が得られたら速やかに調査結果のサマリーを出力してください。
-"""
 
+## 出力フォーマット（厳守）
+最終回答は必ず以下の2つのXMLタグに分けて出力してください。
+<summary>
+他の調査エージェントやSupervisorが調査状況を把握するための200〜300文字の簡潔な要約（検索した対象、判明した結論、主要なURLのみ）
+</summary>
+<content>
+最終レポート作成用の詳細な調査結果（収集した情報の要点、根拠、正規URLを含む完全版）
+</content>
+"""
 
     def __init__(
         self,
@@ -67,20 +75,18 @@ Supervisorからの調査指示に基づき、`websearch` ツールを使って�
 
         if agent_outputs:
             history_text = "\n".join(
-                f"- [{out.agent_type}] {out.content}" for out in agent_outputs
+                f"- [{out.agent_type}] {out.get_summary()}" for out in agent_outputs
             )
             parts.append(f"### これまでの調査履歴（重複調査を避けるための参考）\n{history_text}")
         elif events:
             parts.append(
-                f"### これまでの調査履歴（重複調査を避けるための参考）\n{events}"
+                f"### これまでの調査履歴（重複調査を避けるための参考）\n{str(events)[:1000]}"
             )
 
         return "\n\n".join(parts)
 
     async def run(self, state: ResearchGraphState) -> dict[str, Any]:
-        """
-        MCPサーバーに接続して自律的なWeb検索を実行し、State更新用の辞書を返す。
-        """
+        """MCPサーバーに接続して自律的なWeb検索を実行し、State更新用の辞書を返す。"""
         prompt = self._build_prompt(state)
 
         try:
@@ -106,24 +112,30 @@ Supervisorからの調査指示に基づき、`websearch` ツールを使って�
                 prompt=self.SYSTEM_PROMPT,
             )
 
-            # Web検索は少ない往復で完結するため recursion_limit=8 に制限
             result = await agent.ainvoke(
                 {"messages": [HumanMessage(content=prompt)]},
                 config={"recursion_limit": 8},
             )
 
-            final_message = str(result["messages"][-1].content)
+            raw_output = str(result["messages"][-1].content)
+            summary, content = parse_agent_response(raw_output)
 
             return {
-                "events": [{"agent": "web", "summary": final_message}],
+                "events": [{
+                    "agent": "web", 
+                    "summary": summary
+                }],
                 "agent_outputs": [
-                    AgentOutput(agent_type="web", content=final_message)
+                    AgentOutput(
+                        agent_type="web",
+                        content=content,
+                        summary=summary,
+                    )
                 ],
                 "agent_type": "web",
                 "current_node": "web_agent",
                 "error": None,
             }
-            
 
         except Exception as error:
             logger.exception("WebAgentの実行中にエラーが発生しました")

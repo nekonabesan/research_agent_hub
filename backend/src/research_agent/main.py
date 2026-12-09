@@ -4,10 +4,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 
-from research_agent.api.chat import openai_error
-from research_agent.api.chat import router as chat_router
-from research_agent.agents.checkpointer import postgres_checkpointer
 from research_agent.config.settings import settings
+from research_agent.api.chat import (
+    completion_service,
+    openai_error,
+    research_graph_service,
+    router as chat_router,
+)
+from research_agent.agents.checkpointer import postgres_checkpointer
 
 
 @asynccontextmanager
@@ -23,9 +27,8 @@ async def lifespan(app: FastAPI):
     if settings.langgraph_enabled:
         async with postgres_checkpointer() as checkpointer:
             app.state.langgraph_checkpointer = checkpointer
-            # 起動時に生成したSaverを既存のCompletionServiceへ接続し、全リクエストで再利用する。
-            from research_agent.api.chat import completion_service
             completion_service.set_checkpointer(checkpointer)
+            research_graph_service.set_checkpointer(checkpointer)
             yield
     else:
         app.state.langgraph_checkpointer = None

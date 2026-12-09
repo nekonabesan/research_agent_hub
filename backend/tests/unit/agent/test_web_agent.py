@@ -10,6 +10,7 @@ from langchain_core.tools import BaseTool
 
 from research_agent.agents.web_agent import ALLOWED_WEB_TOOLS, WebAgent
 from research_agent.models.agents.state import AgentOutput, ResearchGraphState
+from research_agent.agents.output_parser import parse_agent_response
 
 
 def _create_dummy_tool(name: str) -> MagicMock:
@@ -81,13 +82,14 @@ class TestWebAgent:
         mock_client_instance = MagicMock()
         mock_client_instance.get_tools = AsyncMock(return_value=all_mcp_tools)
         mock_mcp_client_cls.return_value = mock_client_instance
-
+        raw_content = "Web検索結果: LangGraph Send APIの事例を確認しました。"
+        summary, content = parse_agent_response(raw_content)
         mock_react_graph = MagicMock()
         mock_react_graph.ainvoke = AsyncMock(
             return_value={
                 "messages": [
                     HumanMessage(content="prompt"),
-                    AIMessage(content="Web検索結果: LangGraph Send APIの事例を確認しました。"),
+                    AIMessage(content=raw_content),
                 ]
             }
         )
@@ -102,11 +104,16 @@ class TestWebAgent:
 
         # 既存履歴を複製せず、自身の出力1件だけを返すことを検証
         assert result["events"] == [
-            {"agent": "web", "summary": "Web検索結果: LangGraph Send APIの事例を確認しました。"}
+            {
+                "agent": "web",
+                "summary": summary
+            }
         ]
+        # agent_outputsも自身の出力1件だけを返すことを検証
         assert result["agent_outputs"] == [
             AgentOutput(
                 agent_type="web",
-                content="Web検索結果: LangGraph Send APIの事例を確認しました。",
+                content=content,
+                summary=summary,
             )
         ]

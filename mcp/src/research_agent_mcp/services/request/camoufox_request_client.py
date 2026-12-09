@@ -1,10 +1,19 @@
 import asyncio
 import logging
+import xml.etree.ElementTree as ET
 
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+
 from camoufox.async_api import AsyncCamoufox
-from playwright.async_api import Response
+from playwright.async_api import BrowserContext
+from playwright.async_api import Download
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page
+from playwright.async_api import Response
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from research_agent_mcp.models.request_models import RequestResponse
@@ -15,13 +24,54 @@ from research_agent_mcp.services.request.request_client import (
 
 logger = logging.getLogger(__name__)
 
+
+@dataclass(slots=True, frozen=True)
+class DownloadFlowResult:
+    response: Response
+    download: Download | None
+
+
 class CamoufoxRequestClient(RequestClient):
+
+    PAGE_TIMEOUT_MS = 30_000
+    DOWNLOAD_TIMEOUT_SEC = 30
+    LOCALE = "ja-JP"
 
     def __init__(
         self,
-        permitted_methods: list[str] = ["GET", "POST"],
+        permitted_methods: list[str] | None = None,
     ) -> None:
-        self.permitted_methods = permitted_methods
+        self.permitted_methods = permitted_methods or [
+            "GET",
+            "POST",
+        ]
+
+    @asynccontextmanager
+    async def _open_page(
+        self,
+        *,
+        accept_downloads: bool = False,
+    ) -> AsyncGenerator[Page, None]:
+
+        async with AsyncCamoufox(
+            headless=True,
+            humanize=True,
+        ) as browser:
+
+            if isinstance(browser, BrowserContext):
+                raise RequestClientError(
+                    "Expected a browser, got a persistent context"
+                )
+
+            context = await browser.new_context(
+                locale=self.LOCALE,
+                accept_downloads=accept_downloads,
+            )
+
+            try:
+                yield await context.new_page()
+            finally:
+                await context.close()
 
     async def _request(
         self,
@@ -29,84 +79,111 @@ class CamoufoxRequestClient(RequestClient):
         url: str,
         data: dict | None = None,
     ) -> RequestResponse:
-        """
-        Perform an HTTP request using Camoufox.
 
-        Args:
-            method (str): HTTP method (GET, POST, etc.)
-            url (str): URL to request
-            data (dict | None): Data to send in the request (for POST)
-
-        Returns:
-            RequestResponse: The response from the request
-
-        Raises:
-            RequestClientError: If the request fails or times out
-        """
-        # HTTPメソッドを大文字に変換
         method = method.upper()
-        # サポートされていないHTTPメソッドの場合は例外を送出
+
         if method not in self.permitted_methods:
-            raise NotImplementedError(f"Method {method} not implemented")
-        # 境界層としてメソッド全体を囲い、Playwright固有の例外を翻訳する
+            raise RequestClientError(
+                f"Unsupported HTTP method: {method}"
+            )
+
         try:
-            async with AsyncCamoufox(headless=True, humanize=True) as browser:
-                # 新しいコンテキストを作成
-                context = await browser.new_context(locale="ja-JP")
-                try:
-                    # 新しいページを作成
-                    page = await context.new_page()
-                    # GETの場合
-                    if method == "GET":
-                        response = await page.goto(
-                            url,
-                            wait_until="networkidle",
-                            timeout=30000,
-                        )
-                        # レスポンスが存在しない場合は例外を送出
-                        if response is None:
-                            raise RequestClientError(f"No response returned from {url}")
-                        # レスポンスが存在する場合はその内容を返す
-                        return RequestResponse(
-                            url=response.url,
-                            status_code=response.status,
-                            headers=dict(response.headers),
-                            content=await response.body(),
-                        )
-                    # POSTの場合
-                    response = await page.request.post(url=url, data=data)
-                    return RequestResponse(
-                        url=url,
-                        status_code=response.status,
-                        headers=dict(response.headers),
-                        content=await response.body(),
+            async with self._open_page() as page:
+
+                if method == "GET":
+                    return await self._get(
+                        page,
+                        url,
                     )
-                finally:
-                    await context.close()
-        except PlaywrightTimeoutError as e:
-            logger.warning("Request timed out for %s: %s", url, e)
-            raise RequestClientError(f"Request timed out: {url}") from e
-        except PlaywrightError as e:
-            logger.error("Playwright error during %s %s: %s", method, url, e)
-            raise RequestClientError(f"Browser request failed: {e}") from e
+
+                if method == "POST":
+                    return await self._post(
+                        page,
+                        url,
+                        data,
+                    )
+
+                raise RequestClientError(
+                    f"Unsupported HTTP method: {method}"
+                )
+
+        except PlaywrightTimeoutError as exc:
+            logger.warning(
+                "Request timed out for %s: %s",
+                url,
+                exc,
+            )
+
+            raise RequestClientError(
+                f"Request timed out: {url}"
+            ) from exc
+
+        except PlaywrightError as exc:
+            logger.error(
+                "Playwright error during %s %s: %s",
+                method,
+                url,
+                exc,
+            )
+
+            raise RequestClientError(
+                f"Browser request failed: {exc}"
+            ) from exc
+
+    async def _get(
+        self,
+        page: Page,
+        url: str,
+    ) -> RequestResponse:
+
+        response = await page.goto(
+            url,
+            wait_until="networkidle",
+            timeout=self.PAGE_TIMEOUT_MS,
+        )
+
+        if response is None:
+            raise RequestClientError(
+                f"No response returned from {url}"
+            )
+
+        return await self._to_response(response)
+
+    async def _post(
+        self,
+        page: Page,
+        url: str,
+        data: dict | None,
+    ) -> RequestResponse:
+
+        response = await page.request.post(
+            url=url,
+            data=data,
+        )
+
+        return RequestResponse(
+            url=url,
+            status_code=response.status,
+            headers=dict(response.headers),
+            content=await response.body(),
+        )
+
+    @staticmethod
+    async def _to_response(
+        response: Response,
+    ) -> RequestResponse:
+
+        return RequestResponse(
+            url=response.url,
+            status_code=response.status,
+            headers=dict(response.headers),
+            content=await response.body(),
+        )
 
     async def get(
         self,
         url: str,
     ) -> RequestResponse:
-        """
-        Perform a GET request using Camoufox.
-
-        Args:
-            url (str): URL to request
-
-        Returns:
-            RequestResponse: The response from the request
-
-        Raises:
-            RequestClientError: If the request fails or times out
-        """
-        # GETリクエストを実行
         return await self._request(
             method="GET",
             url=url,
@@ -117,20 +194,6 @@ class CamoufoxRequestClient(RequestClient):
         url: str,
         data: dict | None = None,
     ) -> RequestResponse:
-        """
-        Perform a POST request using Camoufox.
-
-        Args:
-            url (str): URL to request
-            data (dict | None): Data to send in the request
-
-        Returns:
-            RequestResponse: The response from the request
-
-        Raises:
-            RequestClientError: If the request fails or times out
-        """
-        # POSTリクエストを実行
         return await self._request(
             method="POST",
             url=url,
@@ -141,125 +204,329 @@ class CamoufoxRequestClient(RequestClient):
         self,
         url: str,
     ) -> RequestResponse:
-        """
-        Perform a file download using Camoufox.
 
-        Args:
-            url (str): URL to download from
-
-        Returns:
-            RequestResponse: The response from the download
-
-        Raises:
-            RequestClientError: If the download fails or times out
-        """
-        response_body: bytes | None = None
-        response_headers: dict[str, str] = {}
-        response_status_code: int = 0
-        # ダウンロード処理の初期化
         try:
-            # ブラウザを起動してダウンロード処理を実行
-            async with AsyncCamoufox(
-                headless=True,
-                humanize=True,
-            ) as browser:
-                # 新しいブラウザコンテキストを作成してダウンロードを許可
-                context = await browser.new_context(
-                    accept_downloads=True,
-                    locale="ja-JP",
-                )
-                # 新しいページを作成してダウンロード処理を開始
-                try:
-                    page = await context.new_page()
-                    # ページのレスポンスを処理するハンドラを定義
-                    async def handle_response(response: Response) -> None:
-                        nonlocal response_body, response_headers, response_status_code
-                        # メインのページ遷移リクエストのみを対象にし、サブリソースでの上書きを防ぐ
-                        if not response.request.is_navigation_request():
-                            return
-                        # リダイレクト中間レスポンス（3xx）はスキップ
-                        if 300 <= response.status < 400:
-                            return
-                        # レスポンスハンドラをページに登録
-                        response_status_code = response.status
-                        response_headers = dict(response.headers)
-                        # レスポンスボディを取得し、例外が発生した場合はログに記録
-                        try:
-                            response_body = await response.body()
-                        except PlaywrightError as e:
-                            logger.debug("Response body unavailable for %s: %s", response.url, e)
-                    # ページのナビゲーションを開始してダウンロードを待機
-                    page.on("response", handle_response)
-                    # ダウンロードとページ遷移のタスクを作成
-                    download_task = asyncio.create_task(
-                        page.wait_for_event("download", timeout=30000)
-                    )
-                    # ダウンロードとページ遷移のタスクを作成
-                    goto_task = asyncio.create_task(
-                        page.goto(url, wait_until="networkidle", timeout=30000)
-                    )
-                    # ダウンロードとページ遷移の完了を待機するためのタスクを作成
-                    try:
-                        # ダウンロードとページ遷移の完了を待機
-                        done, pending = await asyncio.wait(
-                            [download_task, goto_task],
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-                        # パターン1: ファイルダウンロードイベントが発火した場合
-                        if download_task in done and not download_task.exception():
-                            download = download_task.result()
-                            download_path = await download.path()
-                            logger.warning(
-                                "download_path=%s type=%s",
-                                download_path,
-                                type(download_path),
-                            )
-                            if download_path is None:
-                                raise RequestClientError("Download path not found")
+            async with self._open_page(
+                accept_downloads=True,
+            ) as page:
 
-                            body = Path(download_path).read_bytes()
-                            logger.warning(
-                                "body_type=%s body_size=%s",
-                                type(body),
-                                len(body),
-                            )
-                            return RequestResponse(
-                                url=download.url or url,
-                                status_code=200,
-                                headers={},
-                                content=body,
-                            )
-                        # パターン2: 通常のレスポンス（インライン表示のPDFやHTML等）として完了した場合
-                        await goto_task
-                        if response_body is None:
-                            await asyncio.sleep(3)
-                        # レスポンスボディが取得できなかった場合はリトライを試みる
-                        if response_body is None:
-                            raise RequestClientError("Download response not captured")
-                        # レスポンスボディが取得できた場合はそのまま返す
-                        return RequestResponse(
-                            url=url,
-                            status_code=response_status_code,
-                            headers=response_headers,
-                            content=response_body,
-                        )
-                    finally:
-                        # 未完了のタスクを確実にキャンセルし、完了を待機する
-                        for task in (download_task, goto_task):
-                            if not task.done():
-                                task.cancel()
-                        await asyncio.gather(
-                            download_task, goto_task, return_exceptions=True
-                        )
-                finally:
-                    # ブラウザコンテキストを閉じてリソースを解放
-                    await context.close()
+                response = await self._execute_download_flow(
+                    page,
+                    url,
+                )
+
+                self._validate_xml_if_needed(
+                    response,
+                    url,
+                )
+
+                return response
+
         except RequestClientError:
-            logger.error("Request client error occurred for %s", url)
+            logger.error(
+                "Request client error occurred for %s",
+                url,
+            )
             raise
-        except PlaywrightTimeoutError as e:
-            logger.warning("Download timed out for %s: %s", url, e)
-            raise RequestClientError(f"Download timed out: {url}") from e
-        except PlaywrightError as e:
-            logger.error("Playwright error during download %s: %s", url, e)
-            raise RequestClientError(f"Download failed: {e}") from e
+
+        except (
+            TimeoutError,
+            PlaywrightTimeoutError,
+        ) as exc:
+
+            logger.warning(
+                "Download timed out for %s: %s",
+                url,
+                exc,
+            )
+
+            raise RequestClientError(
+                f"Download timed out: {url}"
+            ) from exc
+
+        except PlaywrightError as exc:
+
+            logger.error(
+                "Playwright error during download %s: %s",
+                url,
+                exc,
+            )
+
+            raise RequestClientError(
+                f"Download failed: {exc}"
+            ) from exc
+
+    async def _execute_download_flow(
+        self,
+        page: Page,
+        url: str,
+    ) -> RequestResponse:
+
+        response_future: asyncio.Future[Response] = (
+            asyncio.get_running_loop().create_future()
+        )
+
+        handler = partial(
+            self._on_main_frame_response,
+            page=page,
+            future=response_future,
+        )
+
+        page.on("response", handler)
+
+        download_task: asyncio.Task[Download] = (
+            asyncio.create_task(
+                page.wait_for_event(
+                    "download",
+                    timeout=self.PAGE_TIMEOUT_MS,
+                )
+            )
+        )
+
+        goto_task: asyncio.Task[Response | None] = (
+            asyncio.create_task(
+                page.goto(
+                    url,
+                    wait_until="networkidle",
+                    timeout=self.PAGE_TIMEOUT_MS,
+                )
+            )
+        )
+
+        try:
+
+            result = await self._wait_for_download(
+                download_task,
+                goto_task,
+                response_future,
+                url,
+            )
+
+            return await self._download_result_to_response(
+                result,
+                url,
+            )
+
+        finally:
+
+            page.remove_listener(
+                "response",
+                handler,
+            )
+
+            for task in (
+                download_task,
+                goto_task,
+            ):
+                if not task.done():
+                    task.cancel()
+
+            await asyncio.gather(
+                download_task,
+                goto_task,
+                return_exceptions=True,
+            )
+
+            if not response_future.done():
+                response_future.cancel()
+
+    async def _wait_for_download(
+        self,
+        download_task: asyncio.Task[Download],
+        goto_task: asyncio.Task[Response | None],
+        response_future: asyncio.Future[Response],
+        url: str,
+    ) -> DownloadFlowResult:
+
+        done, _ = await asyncio.wait(
+            [download_task, goto_task],
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+
+        #
+        # goto優先
+        #
+        if goto_task in done:
+
+            try:
+                response = await goto_task
+
+            except PlaywrightError as exc:
+
+                if not self._is_download_starting_error(exc):
+                    raise RequestClientError(
+                        f"Navigation failed: {url}"
+                    ) from exc
+
+                return DownloadFlowResult(
+                    download=await download_task,
+                    response=await asyncio.wait_for(
+                        response_future,
+                        timeout=self.DOWNLOAD_TIMEOUT_SEC,
+                    ),
+                )
+
+            if response is None:
+                raise RequestClientError(
+                    f"No response returned from {url}"
+                )
+
+            return DownloadFlowResult(
+                response=response,
+                download=None,
+            )
+
+        #
+        # download先行
+        #
+        if download_task in done:
+
+            if download_task.cancelled():
+                raise RequestClientError(
+                    f"Download cancelled: {url}"
+                )
+
+            exc = download_task.exception()
+
+            if exc:
+                raise RequestClientError(
+                    f"Download failed: {url}"
+                ) from exc
+
+            self._raise_unexpected_navigation_error(
+                goto_task
+            )
+
+            return DownloadFlowResult(
+                download=await download_task,
+                response=await asyncio.wait_for(
+                    response_future,
+                    timeout=self.DOWNLOAD_TIMEOUT_SEC,
+                ),
+            )
+
+        raise RequestClientError(
+            f"Download event not captured: {url}"
+        )
+
+    @staticmethod
+    def _on_main_frame_response(
+        response: Response,
+        *,
+        page: Page,
+        future: asyncio.Future[Response],
+    ) -> None:
+
+        if (
+            response.request.is_navigation_request()
+            and response.frame == page.main_frame
+            and not 300 <= response.status < 400
+            and not future.done()
+        ):
+            future.set_result(response)
+
+    @staticmethod
+    def _is_download_starting_error(
+        exc: BaseException,
+    ) -> bool:
+        return (
+            isinstance(exc, PlaywrightError)
+            and "Download is starting" in str(exc)
+        )
+
+    def _raise_unexpected_navigation_error(
+        self,
+        task: asyncio.Task[Response | None],
+    ) -> None:
+
+        if not task.done() or task.cancelled():
+            return
+
+        exc = task.exception()
+
+        if (
+            exc is not None
+            and not self._is_download_starting_error(exc)
+        ):
+            raise exc
+
+    async def _download_result_to_response(
+        self,
+        result: DownloadFlowResult,
+        url: str,
+    ) -> RequestResponse:
+
+        if result.download is None:
+            return await self._to_response(
+                result.response
+            )
+
+        download_path = await asyncio.wait_for(
+            result.download.path(),
+            timeout=self.DOWNLOAD_TIMEOUT_SEC,
+        )
+
+        if download_path is None:
+            raise RequestClientError(
+                "Download path not found"
+            )
+
+        try:
+            body = Path(
+                download_path
+            ).read_bytes()
+
+        except OSError as exc:
+            raise RequestClientError(
+                f"Could not read downloaded file: {url}"
+            ) from exc
+
+        return RequestResponse(
+            url=result.response.url,
+            status_code=result.response.status,
+            headers=dict(result.response.headers),
+            content=body,
+        )
+
+    @staticmethod
+    def _validate_xml_if_needed(
+        response: RequestResponse,
+        url: str,
+    ) -> None:
+
+        content_type = next(
+            (
+                value.split(";", 1)[0]
+                .strip()
+                .lower()
+                for name, value in response.headers.items()
+                if name.lower() == "content-type"
+            ),
+            "",
+        )
+
+        if not (
+            200 <= response.status_code < 300
+        ):
+            return
+
+        if not (
+            content_type in (
+                "application/xml",
+                "text/xml",
+            )
+            or content_type.endswith("+xml")
+        ):
+            return
+
+        try:
+            ET.fromstring(response.content)
+
+        except (
+            ET.ParseError,
+            LookupError,
+            ValueError,
+        ) as exc:
+            raise RequestClientError(
+                f"Invalid XML response: {url}"
+            ) from exc

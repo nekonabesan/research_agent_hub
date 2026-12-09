@@ -40,6 +40,7 @@ services:
       DATABASE_URL: "${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}}"
       LLM_HOST: ${LLM_HOST}
       LLM_MODEL: ${LLM_MODEL}
+      LLM_API_KEY: ${LLM_API_KEY}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-1200}
       MCP_URL: ${MCP_URL:-http://mcp:9000/mcp}
       MCP_TIMEOUT_SECONDS: ${MCP_TIMEOUT_SECONDS:-1200}
@@ -191,7 +192,13 @@ services:
       - research_agent_net
 
   docling:
-    image: ${DOCLING_IMAGE:-ghcr.io/docling-project/docling-serve-cpu:latest}
+    build:
+      context: .
+      dockerfile: docling/Dockerfile
+      args:
+        DOCLING_IMAGE: ${DOCLING_IMAGE:-ghcr.io/docling-project/docling-serve-cpu:latest}
+
+    image: research_agent_docling:custom
 
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5001/health"]

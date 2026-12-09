@@ -36,7 +36,24 @@ JsonObject = dict[str, JsonValue]
 class AgentOutput:
     agent_type: AgentType
     content: str
+    summary: str = ""
     metadata: JsonObject | None = None
+    # summaryが空の場合はcontentから要約を生成する。
+    def get_summary(
+        self, 
+        max_chars: int = 400
+    ) -> str:
+        """他の調査エージェントやSupervisor向けの短い要約を返す。"""
+        # summaryが設定されている場合は、指定文字数に切り詰めて返す。
+        if self.summary.strip():
+            return self.summary.strip()[:max_chars]
+        # summaryが空の場合のフォールバック（先頭と末尾を残して中略）
+        if len(self.content) <= max_chars:
+            return self.content
+        head_len = max_chars // 2
+        tail_len = max_chars - head_len - 15
+        return f"{self.content[:head_len]}\n...(中略)...\n{self.content[-tail_len:]}"
+
 
 def _last_value[T](old: T, new: T) -> T:
     return new
