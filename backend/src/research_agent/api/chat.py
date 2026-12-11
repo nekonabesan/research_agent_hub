@@ -35,7 +35,10 @@ completion_service = CompletionService(
     MCPService(),
     ToolContextStore(),
 )
-research_graph_service = ResearchGraphService(llm=create_llm())
+research_graph_service = ResearchGraphService(
+    llm=create_llm(),
+    execution_mode=settings.graph_execution_mode or "series",
+)
 
 def openai_error(message: str, code: str, status: int, param: str | None = None) -> JSONResponse:
     error_type = "invalid_request_error" if status < 500 else "server_error"

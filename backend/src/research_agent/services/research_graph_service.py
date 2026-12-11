@@ -6,7 +6,10 @@ from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from ollama import Message
 
-from research_agent.agents.graph import ResearchGraph
+from research_agent.agents.graph_runner import (
+    GraphExecutionMode,
+    ResearchGraphRunner,
+)
 from research_agent.models.agents.state import ResearchGraphState
 from research_agent.models.openai_chat import ChatCompletionRequest, ToolCall
 from research_agent.services.completion_service import CompletionEvent
@@ -23,14 +26,17 @@ class ResearchGraphService:
         llm: BaseChatModel,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         default_tool_budget: int = 3,
+        execution_mode: GraphExecutionMode | None = None,
     ) -> None:
         self.llm = llm
         self.checkpointer = checkpointer
         self.default_tool_budget = default_tool_budget
-        self.graph = ResearchGraph(
+        self.runner = ResearchGraphRunner(
             llm=self.llm,
             checkpointer=self.checkpointer,
-        ).compile()
+            mode=execution_mode,
+        )
+        self.graph = self.runner.graph
 
     def set_checkpointer(
         self,
@@ -38,11 +44,13 @@ class ResearchGraphService:
     ) -> bool:
         """FastAPIのlifespanで作成されたSaverを接続してグラフを再コンパイルする。"""
         self.checkpointer = checkpointer
-        self.graph = ResearchGraph(
-            llm=self.llm,
-            checkpointer=self.checkpointer,
-        ).compile()
-        return checkpointer is not None
+        connected = self.runner.set_checkpointer(checkpointer)
+        self.graph = self.runner.graph
+        return connected
+
+    def set_execution_mode(self, mode: GraphExecutionMode) -> None:
+        """実行モード（series / parallel）を切り替えてグラフを再コンパイルする。"""
+        self.graph = self.runner.set_mode(mode)
 
     async def execute(
         self,
@@ -54,7 +62,6 @@ class ResearchGraphService:
         """
         マルチエージェントグラフを実行し、ストリームイベントを CompletionEvent として逐次返す。
         """
-        # ResearchGraphState (TypedDict) の全必須フィールドを初期化
         initial_state: ResearchGraphState = {
             "request": {
                 "completion": completion.model_dump(exclude_none=True),

@@ -5,10 +5,12 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import BaseTool
+from langchain_core.tools.structured import StructuredTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.prebuilt import create_react_agent
 
 from research_agent.agents.output_parser import parse_agent_response
+from research_agent.agents.supervisor import extract_clean_conversation
 from research_agent.models.agents.state import AgentOutput, ResearchGraphState
 
 logger = logging.getLogger(__name__)
@@ -16,34 +18,27 @@ logger = logging.getLogger(__name__)
 ALLOWED_WEB_TOOLS = {
     "websearch",
 }
+MAX_WEB_SEARCH_CHARS = 3500
 
 
 class WebAgent:
     """ローカルMCPサーバー（SearXNG連携）を用いてWeb上の最新情報を調査するエージェント。"""
 
     SYSTEM_PROMPT = """あなたはWeb情報調査の専門エージェントです。
-Supervisorからの調査指示に基づき、`websearch` ツールを使って最新ニュース、技術トレンド、実装事例、公式ドキュメントなどのWeb情報を収集・要約してください。
+調査指示に基づき `websearch` で情報を収集し、事実と正規URLのみを簡潔に抽出してください。
 
-## 調査の基本ワークフロー
-1. **検索クエリの実行**: `websearch` を使って適切なキーワードで検索します（日本語・英語のどちらが適しているか判断し、必要に応じてクエリを調整してください）。
-2. **結果の精査**: 検索結果のタイトル・スニペット・URLを確認し、信頼性の高い情報源を優先して情報を整理します。
-3. **報告**: 収集した情報の要点と、参照元のタイトル・URLを明確に整理して回答してください。
+## ルール
+1. `websearch` は最大2回までに留め、十分な情報が得られたら速やかに結果を出力してください。
+2. URLは検索結果に含まれる **`https://` で始まる正規の一次ソースURLのみ** を記載し、`http://go/` 等のリダイレクトURLや長いランダム文字列を含むプロキシURLは絶対に含めないでください。
+3. 最終回答の文章整形は後続エージェントが行うため、**長文の解説は不要**です。事実・数値・結論の要点のみを箇条書きで高密度に出力してください。
 
-## URL引用の厳格ルール（重要）
-- 報告に含めるURLは、検索結果に含まれる **`https://` で始まる正規の一次ソースURL（GitHub、arXiv、公式ドキュメント等）のみ** にしてください。
-- `http://go/` で始まるリダイレクト用URLや、長いランダムトークン文字列を含むプロキシURLは**絶対に出力に含めないでください**（正規の `https://` URLが不明な場合は、サイト名やプロジェクト名のみを記載しリンクは貼らないでください）。
-
-## 注意事項
-- 学術論文の詳細な数式やPDF本文の取得は専門外（ResearchAgentの担当）です。Web上で得られる情報に集中してください。
-- 検索は最大2〜3回程度に留め、十分な情報が得られたら速やかに調査結果のサマリーを出力してください。
-
-## 出力フォーマット（厳守）
-最終回答は必ず以下の2つのXMLタグに分けて出力してください。
+## 出力フォーマット（厳守・合計600文字以内）
 <summary>
-他の調査エージェントやSupervisorが調査状況を把握するための200〜300文字の簡潔な要約（検索した対象、判明した結論、主要なURLのみ）
+100文字以内の要約と主要URL
 </summary>
 <content>
-最終レポート作成用の詳細な調査結果（収集した情報の要点、根拠、正規URLを含む完全版）
+- 事実・数値・仕様の箇条書き（冗長な文章は書かない）
+- 参照元タイトル: https://...
 </content>
 """
 
@@ -54,34 +49,76 @@ Supervisorからの調査指示に基づき、`websearch` ツールを使って�
     ) -> None:
         self.llm = llm
         self.mcp_url = mcp_url or os.getenv("MCP_URL", "http://mcp:9000/mcp")
+        self._cached_tools: list[BaseTool] | None = None
+
+    def _wrap_web_tool(self, tool: BaseTool) -> BaseTool:
+        """websearch結果がコンテキストを圧迫しないよう上限でトリミングする。"""
+
+        async def _bounded_web_tool(**kwargs: Any) -> str:
+            raw_result = await tool.ainvoke(kwargs)
+            text = str(raw_result)
+            if len(text) <= MAX_WEB_SEARCH_CHARS:
+                return text
+            return text[:MAX_WEB_SEARCH_CHARS] + "\n...(以降の検索結果はトークン節約のため省略)"
+
+        return StructuredTool.from_function(
+            coroutine=_bounded_web_tool,
+            name=tool.name,
+            description=tool.description,
+            args_schema=tool.args_schema,
+        )
 
     def _filter_tools(self, tools: list[BaseTool]) -> list[BaseTool]:
-        """MCPサーバーの全ツールからWeb調査に必要なツールのみを抽出する。"""
-        filtered = [tool for tool in tools if tool.name in ALLOWED_WEB_TOOLS]
+        """MCPサーバーの全ツールからWeb調査に必要なツールのみを抽出・ラップする。"""
+        filtered = [
+            self._wrap_web_tool(tool)
+            for tool in tools
+            if tool.name in ALLOWED_WEB_TOOLS
+        ]
         logger.debug("Filtered web tools: %s", [t.name for t in filtered])
         return filtered
 
+    async def _get_web_tools(self) -> list[BaseTool]:
+        """MCPツール定義をインスタンス内でキャッシュして接続オーバーヘッドを防ぐ。"""
+        if self._cached_tools is not None:
+            return self._cached_tools
+
+        mcp_client = MultiServerMCPClient(
+            {
+                "research_mcp": {
+                    "url": self.mcp_url,
+                    "transport": "streamable_http",
+                }
+            }
+        )
+        all_tools = await mcp_client.get_tools()
+        web_tools = self._filter_tools(all_tools)
+        if not web_tools:
+            raise RuntimeError(
+                f"有効なWeb検索ツールがMCPサーバーから取得できませんでした: {self.mcp_url}"
+            )
+        self._cached_tools = web_tools
+        return web_tools
+
     def _build_prompt(self, state: ResearchGraphState) -> str:
-        """Supervisorからの指示やユーザーリクエストをもとにWeb調査プロンプトを構築する。"""
+        """Supervisorからの指示を中心に最小限のコンテキストでプロンプトを構築する。"""
         request = state.get("request", {})
         instruction = state.get("instruction", "")
-        events = state.get("events", [])
         agent_outputs = state.get("agent_outputs", [])
 
-        parts = [f"### 元のユーザーリクエスト\n{request}"]
-
+        parts: list[str] = []
         if instruction:
-            parts.append(f"### Supervisorからの具体的な調査指示\n{instruction}")
+            parts.append(f"### 調査指示\n{instruction}")
+
+        conversation_text = extract_clean_conversation(request)
+        parts.append(f"### 背景（直近のユーザー質問）\n{conversation_text}")
 
         if agent_outputs:
             history_text = "\n".join(
-                f"- [{out.agent_type}] {out.get_summary()}" for out in agent_outputs
+                f"- [{out.agent_type}] {out.get_summary(max_chars=250)}"
+                for out in agent_outputs
             )
-            parts.append(f"### これまでの調査履歴（重複調査を避けるための参考）\n{history_text}")
-        elif events:
-            parts.append(
-                f"### これまでの調査履歴（重複調査を避けるための参考）\n{str(events)[:1000]}"
-            )
+            parts.append(f"### 既知の調査結果（重複検索の回避用）\n{history_text}")
 
         return "\n\n".join(parts)
 
@@ -90,21 +127,7 @@ Supervisorからの調査指示に基づき、`websearch` ツールを使って�
         prompt = self._build_prompt(state)
 
         try:
-            mcp_client = MultiServerMCPClient(
-                {
-                    "research_mcp": {
-                        "url": self.mcp_url,
-                        "transport": "streamable_http",
-                    }
-                }
-            )
-            all_tools = await mcp_client.get_tools()
-            web_tools = self._filter_tools(all_tools)
-
-            if not web_tools:
-                raise RuntimeError(
-                    f"有効なWeb検索ツールがMCPサーバーから取得できませんでした: {self.mcp_url}"
-                )
+            web_tools = await self._get_web_tools()
 
             agent = create_react_agent(
                 model=self.llm,
@@ -114,17 +137,14 @@ Supervisorからの調査指示に基づき、`websearch` ツールを使って�
 
             result = await agent.ainvoke(
                 {"messages": [HumanMessage(content=prompt)]},
-                config={"recursion_limit": 8},
+                config={"recursion_limit": 6},
             )
 
             raw_output = str(result["messages"][-1].content)
             summary, content = parse_agent_response(raw_output)
 
             return {
-                "events": [{
-                    "agent": "web", 
-                    "summary": summary
-                }],
+                "events": [{"agent": "web", "summary": summary}],
                 "agent_outputs": [
                     AgentOutput(
                         agent_type="web",

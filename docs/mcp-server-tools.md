@@ -27,6 +27,14 @@ Composeの`MCP_URL`は`http://mcp:9000/mcp`です。ホスト公開はlocalhost�
 
 稼働確認済みの公開ツールは9個です。本文取得には`document_id`を渡します。
 
+### `get_pdf`の失敗
+
+`status`が`failed`の場合、`error.code`と`error.message`で失敗段階を確認できます。
+ダウンロード時は`download_failed`、`download_timeout`、`download_http_error`、
+`download_network_error`、Docling変換時は`conversion_failed`、
+`conversion_timeout`、`conversion_http_error`、`conversion_network_error`を返します。
+HTTPエラーのメッセージにはステータスコードが含まれます。失敗時は`document_id`を使った本文参照はできません。
+
 ## 無効または未公開
 
 現在、以下は登録されません。

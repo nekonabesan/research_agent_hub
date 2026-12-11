@@ -85,6 +85,10 @@ class Settings(BaseSettings):
         default=os.getenv("WORKSPACE_ROOT", "/workspace/"),
         description="コンテナ内ワークスペースのルートパス。",
     )
+    graph_execution_mode: str = Field(
+        default=os.getenv("GRAPH_EXECUTION_MODE", "series"),
+        description="グラフベースの補完の実行モード。",
+    )
 
     class Config:
         env_file = ".env"

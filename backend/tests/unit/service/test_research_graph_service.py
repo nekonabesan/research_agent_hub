@@ -38,10 +38,10 @@ class TestResearchGraphService:
     """ResearchGraphService のユニットテスト。"""
 
     @pytest.mark.asyncio
-    @patch("research_agent.services.research_graph_service.ResearchGraph")
+    @patch("research_agent.services.research_graph_service.ResearchGraphRunner")
     async def test_execute_yields_completion_events_from_custom_stream(
         self,
-        mock_graph_cls: MagicMock,
+        mock_runner_cls: MagicMock,
         sample_request: tuple[ChatCompletionRequest, list[Message], list[dict[str, object]]],
     ) -> None:
         """正常系: custom ストリームのチャンクが CompletionEvent に変換されて順次 yield されること。"""
@@ -79,11 +79,11 @@ class TestResearchGraphService:
 
         mock_compiled_graph = MagicMock()
         mock_compiled_graph.astream.return_value = _mock_astream_generator(stream_chunks)
-        mock_graph_cls.return_value.compile.return_value = mock_compiled_graph
+        mock_runner_cls.return_value.graph = mock_compiled_graph
 
         service = ResearchGraphService(
             llm=MagicMock(),
-            checkpointer=None
+            checkpointer=None,
         )
         collected_events: list[CompletionEvent] = [
             event
@@ -124,10 +124,10 @@ class TestResearchGraphService:
         assert "completion" in call_args[0]["request"]
 
     @pytest.mark.asyncio
-    @patch("research_agent.services.research_graph_service.ResearchGraph")
+    @patch("research_agent.services.research_graph_service.ResearchGraphRunner")
     async def test_execute_ignores_unknown_custom_events(
         self,
-        mock_graph_cls: MagicMock,
+        mock_runner_cls: MagicMock,
         sample_request: tuple[ChatCompletionRequest, list[Message], list[dict[str, object]]],
     ) -> None:
         """未知の kind を持つ custom チャンクは無視され、有効なイベントのみ返ること。"""
@@ -141,7 +141,7 @@ class TestResearchGraphService:
 
         mock_compiled_graph = MagicMock()
         mock_compiled_graph.astream.return_value = _mock_astream_generator(stream_chunks)
-        mock_graph_cls.return_value.compile.return_value = mock_compiled_graph
+        mock_runner_cls.return_value.graph = mock_compiled_graph
 
         service = ResearchGraphService(llm=MagicMock())
         events = [
@@ -154,10 +154,10 @@ class TestResearchGraphService:
         assert events[0].content == "有効な応答"
 
     @pytest.mark.asyncio
-    @patch("research_agent.services.research_graph_service.ResearchGraph")
+    @patch("research_agent.services.research_graph_service.ResearchGraphRunner")
     async def test_execute_raises_chat_failure_when_final_state_has_error(
         self,
-        mock_graph_cls: MagicMock,
+        mock_runner_cls: MagicMock,
         sample_request: tuple[ChatCompletionRequest, list[Message], list[dict[str, object]]],
     ) -> None:
         """異常系: 最終Stateに error が格納されている場合、ChatFailure が送出されること。"""
@@ -181,7 +181,7 @@ class TestResearchGraphService:
 
         mock_compiled_graph = MagicMock()
         mock_compiled_graph.astream.return_value = _mock_astream_generator(stream_chunks)
-        mock_graph_cls.return_value.compile.return_value = mock_compiled_graph
+        mock_runner_cls.return_value.graph = mock_compiled_graph
 
         service = ResearchGraphService(llm=MagicMock())
 
@@ -193,20 +193,44 @@ class TestResearchGraphService:
         assert exc_info.value.message == "MCPサーバーへの接続に失敗しました"
         assert exc_info.value.http_status == 502
 
-    @patch("research_agent.services.research_graph_service.ResearchGraph")
+    @patch("research_agent.services.research_graph_service.ResearchGraphRunner")
     def test_set_checkpointer_recompiles_graph(
         self,
-        mock_graph_cls: MagicMock,
+        mock_runner_cls: MagicMock,
     ) -> None:
-        """set_checkpointer 呼び出し時に新しい checkpointer でグラフが再コンパイルされること。"""
+        """set_checkpointer 呼び出し時に runner 経由でグラフが再コンパイルされること。"""
+        mock_runner = MagicMock()
+        mock_runner_cls.return_value = mock_runner
+
         service = ResearchGraphService(
             llm=MagicMock(),
             checkpointer=None,
         )
         mock_saver = MagicMock()
+        updated_graph = MagicMock()
+        mock_runner.set_checkpointer.return_value = True
+        mock_runner.graph = updated_graph
 
-        service.set_checkpointer(mock_saver)
+        result = service.set_checkpointer(mock_saver)
 
+        assert result is True
         assert service.checkpointer is mock_saver
-        assert mock_graph_cls.call_count == 2
-        mock_graph_cls.assert_called_with(llm=service.llm, checkpointer=mock_saver)
+        mock_runner.set_checkpointer.assert_called_once_with(mock_saver)
+        assert service.graph is updated_graph
+
+    @patch("research_agent.services.research_graph_service.ResearchGraphRunner")
+    def test_set_execution_mode_switches_graph(
+        self,
+        mock_runner_cls: MagicMock,
+    ) -> None:
+        """set_execution_mode 呼び出し時に runner.set_mode でグラフが切り替わること。"""
+        mock_runner = MagicMock()
+        mock_runner_cls.return_value = mock_runner
+        switched_graph = MagicMock()
+        mock_runner.set_mode.return_value = switched_graph
+
+        service = ResearchGraphService(llm=MagicMock(), execution_mode="series")
+        service.set_execution_mode("parallel")
+
+        mock_runner.set_mode.assert_called_once_with("parallel")
+        assert service.graph is switched_graph

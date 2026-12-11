@@ -27,6 +27,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from ollama import Message
 
 from research_agent.agents.graph import ResearchGraph
+from research_agent.agents.series.graph import SeriesResearchGraph
 from research_agent.agents.llm_factory import create_llm
 from research_agent.config.settings import settings
 from research_agent.models.openai_chat import ChatCompletionRequest, ChatMessage
@@ -385,7 +386,11 @@ def max_worker_concurrency(intervals: list[tuple[float, float]]) -> int:
     return maximum
 
 
-async def run(prompt: str, timeout_seconds: int) -> dict[str, Any]:
+async def run(
+    prompt: str,
+    timeout_seconds: int,
+    execution_mode: str = "series",
+) -> dict[str, Any]:
     from research_agent.models.agents.state import ResearchGraphState
 
     logging.basicConfig(level=logging.ERROR)
@@ -407,7 +412,14 @@ async def run(prompt: str, timeout_seconds: int) -> dict[str, Any]:
 
     set_stage("initialize_graph")
     saver = TimedMemorySaver(InMemorySaver())
-    graph_builder = ResearchGraph(llm=create_llm(), checkpointer=saver.saver)
+    #graph_builder = ResearchGraph(llm=create_llm(), checkpointer=saver.saver)
+    if execution_mode == "parallel":
+        graph_builder: Any = ResearchGraph(llm=create_llm(), checkpointer=saver.saver)
+    else:
+        graph_builder = SeriesResearchGraph(llm=create_llm(), checkpointer=saver.saver)
+    
+    
+    
     for node_name in ("supervisor", "research_agent", "web_agent", "finalize"):
         original = getattr(graph_builder, node_name)
 
@@ -589,6 +601,12 @@ def main() -> int:
         "--include-concurrency-probe",
         action="store_true",
         help="Compare two identical short model calls run sequentially and concurrently.",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("series", "parallel"),
+        default=settings.graph_execution_mode or "series",
+        help="Graph execution mode (series or parallel)",
     )
     args = parser.parse_args()
     try:

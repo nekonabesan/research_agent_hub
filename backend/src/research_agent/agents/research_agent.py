@@ -9,8 +9,9 @@ from langchain_core.tools.structured import StructuredTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.prebuilt import create_react_agent
 
-from research_agent.models.agents.state import AgentOutput, ResearchGraphState
 from research_agent.agents.output_parser import parse_agent_response
+from research_agent.agents.supervisor import extract_clean_conversation
+from research_agent.models.agents.state import AgentOutput, ResearchGraphState
 
 logger = logging.getLogger(__name__)
 
@@ -20,38 +21,35 @@ ALLOWED_RESEARCH_TOOLS = {
     "list_container_files",
     "read_container_file",
 }
-MAX_FILE_READ_CHARS = 14000
-MAX_SEARCH_PAPERS_CHARS = 6000
+# ローカルLLMのコンテキストオーバーフロー防止とPrefill高速化のための安全上限
+MAX_FILE_READ_CHARS = 8500
+MAX_SEARCH_PAPERS_CHARS = 4000
 
 
 class ResearchAgent:
     """ローカルMCPサーバーを用いて学術論文の検索・PDF取得・読解を行うエージェント。"""
 
     SYSTEM_PROMPT = """あなたは学術論文調査の専門エージェントです。
-Supervisorから割り当てられた「単一の調査タスク（instruction）」を完遂し、正確な学術情報を報告してください。
+割り当てられた単一の調査タスクを完遂し、事実・数式・数値・URLのみを簡潔に抽出してください。
 
 ## 検索クエリのルール（厳守）
-- **`search_papers` に渡す `query` は、必ず英語の学術キーワード・論文タイトル・著者名のみを使用してください**（日本語クエリは一切使用禁止です。指示に日本語が含まれる場合も必ず英語へ変換して検索してください）。
-- 1回目の検索で目的の論文が見つからない場合は、著者名・略称・主要技術用語（例: `"whole-body NMPC ADMM legged robots Khazoom"`）にキーワードを絞って再検索してください。
+- **`search_papers` に渡す `query` は、必ず英語の学術キーワード・論文タイトル・著者名のみを使用してください**（日本語クエリは一切使用禁止です）。
 
-## 調査の基本ワークフロー
-1. **検索タスクの場合**: `search_papers`（英語クエリ）を使って関連論文を検索し、タイトル・著者・発行年・要旨・PDF URL を整理して報告します。
-2. **特定論文の読解タスクの場合**:
-   - PDF URL が指示に含まれていれば直接 `get_pdf` でダウンロード・Markdown変換し、`document_id` を取得します（URLが不明な場合のみ `search_papers` で特定してください）。
-   - `read_container_file` に `document_id` を渡して本文を読み込み、本文中に記載された数式・手法・実験結果などを詳細に抽出して報告します。
+## 調査ワークフロー
+1. **検索タスク**: `search_papers`（英語クエリ）で検索し、タイトル・著者・年・要旨・PDF URLを抽出する。
+2. **論文読解タスク**: PDF URLがあれば直接 `get_pdf` で変換し、`read_container_file` で本文を読み込み、記載されている数式・手法・実験結果を抽出する。
 
-## ハルシネーション防止・報告の厳格ルール
-- **取得した論文本文（`read_container_file` の出力）に実際に書かれている数式・数値・手法のみを報告してください。**
-- 検索結果に対象論文が見つからない場合や、PDFが取得・読解できなかった場合は、**自身の事前知識で数式や実験結果を推測・捏造することは厳禁**です。「該当論文がOpenAlex検索で見つからなかった（またはPDFを取得できなかった）」と事実のみを報告してください。
-- 未取得・未参照の検索候補を「取得失敗」と列挙する必要はありません。あなたが実際に調査・読解した対象の結果のみを明確に報告してください。
+## ハルシネーション防止ルール
+- 取得した論文本文に実際に書かれている数式・数値・手法のみを報告し、事前知識での推測・捏造は厳禁です。見つからない場合は事実のみを報告してください。
+- 最終回答の文章整形は後続エージェントが行うため、**冗長な解説は不要**です。高密度な箇条書きメモとして出力してください。
 
-## 出力フォーマット（厳守）
-最終回答は必ず以下の2つのXMLタグに分けて出力してください。
+## 出力フォーマット（厳守・合計1000文字以内）
 <summary>
-他の調査エージェントやSupervisorが調査状況を把握するための200〜300文字の簡潔な要約（調査した論文タイトル・著者・年、および判明した結論の要点のみ）
+150文字以内の要約（論文タイトル・著者・年・結論の要点）
 </summary>
 <content>
-最終レポート作成用の詳細な調査結果（論文タイトル、著者・年、数式、手法、実験結果、PDF URLなどの完全版）
+- 論文タイトル・著者・発行年・PDF URL
+- 本文から抽出した数式・手法・実験数値の箇条書き（冗長な文章は書かない）
 </content>
 """
 
@@ -62,20 +60,20 @@ Supervisorから割り当てられた「単一の調査タスク（instruction�
     ) -> None:
         self.llm = llm
         self.mcp_url = mcp_url or os.getenv("MCP_URL", "http://mcp:9000/mcp")
+        self._cached_tools: list[BaseTool] | None = None
 
     def _trim_paper_content(self, text: str, max_chars: int = MAX_FILE_READ_CHARS) -> str:
         """論文Markdownから参考文献等の肥大化部分を抑えつつ、核心部分を残して切り詰める。"""
-        # Referencesセクション以降をカット（大量の引用文献リストによるトークン浪費を防止）
         for marker in ("\n# References", "\n## References", "\nReferences\n"):
             idx = text.find(marker)
-            if idx != -1 and idx > 3000:
+            if idx != -1 and idx > 2500:
                 text = text[:idx] + "\n\n...(References以降はトークン節約のため省略)..."
                 break
 
         if len(text) <= max_chars:
             return text
 
-        head_len = int(max_chars * 0.8)
+        head_len = int(max_chars * 0.75)
         tail_len = max_chars - head_len - 50
         return (
             f"{text[:head_len]}"
@@ -93,7 +91,9 @@ Supervisorから割り当てられた「単一の調査タスク（instruction�
             text = str(raw_result)
             if tool.name == "read_container_file":
                 return self._trim_paper_content(text, MAX_FILE_READ_CHARS)
-            return text[:MAX_SEARCH_PAPERS_CHARS]
+            if len(text) <= MAX_SEARCH_PAPERS_CHARS:
+                return text
+            return text[:MAX_SEARCH_PAPERS_CHARS] + "\n...(以降の検索結果は省略)"
 
         return StructuredTool.from_function(
             coroutine=_bounded_tool,
@@ -110,22 +110,47 @@ Supervisorから割り当てられた「単一の調査タスク（instruction�
             if tool.name in ALLOWED_RESEARCH_TOOLS
         ]
 
+    async def _get_research_tools(self) -> list[BaseTool]:
+        """MCPツール定義をインスタンス内でキャッシュして接続オーバーヘッドを防ぐ。"""
+        if self._cached_tools is not None:
+            return self._cached_tools
+
+        mcp_client = MultiServerMCPClient(
+            {
+                "research_mcp": {
+                    "url": self.mcp_url,
+                    "transport": "streamable_http",
+                }
+            }
+        )
+        all_tools = await mcp_client.get_tools()
+        research_tools = self._filter_tools(all_tools)
+        if not research_tools:
+            raise RuntimeError(
+                f"有効な調査ツールがMCPサーバーから取得できませんでした: {self.mcp_url}"
+            )
+        self._cached_tools = research_tools
+        return research_tools
+
     def _build_prompt(self, state: ResearchGraphState) -> str:
-        """割り当てられた個別タスク（instruction）を中心にプロンプトを構築する。"""
+        """割り当てられた個別タスク（instruction）を中心に最小限のコンテキストでプロンプトを構築する。"""
         request = state.get("request", {})
         instruction = state.get("instruction", "")
         agent_outputs = state.get("agent_outputs", [])
 
-        parts = [f"### 全体のユーザーリクエスト\n{request}"]
-
+        parts: list[str] = []
         if instruction:
-            parts.append(f"### あなたに割り当てられた担当タスク（最優先）\n{instruction}")
+            parts.append(f"### 担当タスク（最優先）\n{instruction}")
+
+        conversation_text = extract_clean_conversation(request)
+        parts.append(f"### 背景（直近のユーザー質問）\n{conversation_text}")
 
         if agent_outputs:
             history_text = "\n".join(
-                f"- [{out.agent_type}] {out.get_summary()}" for out in agent_outputs
+                f"- [{out.agent_type}] {out.get_summary(max_chars=250)}"
+                for out in agent_outputs
             )
-            parts.append(f"### 既知の調査コンテキスト（参考）\n{history_text}")
+            parts.append(f"### 既知の調査コンテキスト\n{history_text}")
 
         return "\n\n".join(parts)
 
@@ -134,21 +159,7 @@ Supervisorから割り当てられた「単一の調査タスク（instruction�
         prompt = self._build_prompt(state)
 
         try:
-            mcp_client = MultiServerMCPClient(
-                {
-                    "research_mcp": {
-                        "url": self.mcp_url,
-                        "transport": "streamable_http",
-                    }
-                }
-            )
-            all_tools = await mcp_client.get_tools()
-            research_tools = self._filter_tools(all_tools)
-
-            if not research_tools:
-                raise RuntimeError(
-                    f"有効な調査ツールがMCPサーバーから取得できませんでした: {self.mcp_url}"
-                )
+            research_tools = await self._get_research_tools()
 
             agent = create_react_agent(
                 model=self.llm,
@@ -158,13 +169,12 @@ Supervisorから割り当てられた「単一の調査タスク（instruction�
 
             result = await agent.ainvoke(
                 {"messages": [HumanMessage(content=prompt)]},
-                config={"recursion_limit": 12},
+                config={"recursion_limit": 10},
             )
 
             raw_output = str(result["messages"][-1].content)
             summary, content = parse_agent_response(raw_output)
 
-            # Reducer (operator.add) が有効なため、自身の結果1件のみをリストで返す
             return {
                 "events": [{"agent": "research", "summary": summary}],
                 "agent_outputs": [

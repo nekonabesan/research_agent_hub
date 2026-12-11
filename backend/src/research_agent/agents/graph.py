@@ -1,24 +1,24 @@
 import logging
 from typing import Any, Literal
 
-from langgraph.types import Send
+from langchain_core.language_models import BaseChatModel
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from langchain_core.language_models import BaseChatModel
-from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.types import Send
 
 from research_agent.agents.finalize_agent import FinalizeAgent
 from research_agent.agents.research_agent import ResearchAgent
 from research_agent.agents.supervisor import Supervisor
 from research_agent.agents.web_agent import WebAgent
-from research_agent.models.agents.state import ResearchGraphState, RouteType
+from research_agent.models.agents.state import ResearchGraphState
 
 logger = logging.getLogger(__name__)
 
 
 class ResearchGraph:
-    """Supervisor・ResearchAgent・WebAgent・FinalizeAgentを動的に連携させるグラフ。"""
+    """Supervisor・ResearchAgent・WebAgent・FinalizeAgentを効率的に連携させるグラフ。"""
 
     def __init__(
         self,
@@ -57,7 +57,6 @@ class ResearchGraph:
             }
 
         decision = await self.supervisor_agent.decide(state)
-        # 残予算を超えない件数までタスクを制限
         tasks = decision.tasks[:budget]
         next_budget = budget - len(tasks)
         next_route = tasks[0].route if tasks else "direct"
@@ -69,14 +68,6 @@ class ResearchGraph:
             "tool_budget": next_budget,
             "current_node": "supervisor",
         }
-
-
-    #def route_selector(self, state: ResearchGraphState) -> RouteType:
-    #    """conditional_edges 用のルーティングセレクタ。"""
-    #    raw_route = state.get("route")
-    #    if raw_route in ("research", "web", "direct"):
-    #        return raw_route
-    #    return "direct"
 
     def dispatch_tasks(self, state: ResearchGraphState) -> list[Send] | Literal["finalize"]:
         """pending_tasks に基づき、タスク単位でサブエージェントを並列スポーンする。"""
@@ -90,7 +81,6 @@ class ResearchGraph:
             instruction = task.get("instruction", "")
             node_name = "research_agent" if route == "research" else "web_agent"
 
-            # 各ワーカーに個別の instruction を持たせた State を渡してスポーン
             worker_state: ResearchGraphState = {
                 **state,
                 "instruction": instruction,
@@ -99,6 +89,32 @@ class ResearchGraph:
 
         return sends
 
+    def route_after_research(
+        self, state: ResearchGraphState
+    ) -> Literal["supervisor", "finalize"]:
+        """
+        決定論的ルーティング（LLM呼び出しゼロ）:
+        論文検索のみでPDF本文が未読解であり、かつ予算が残っている場合のみ2段階目のSupervisorへ戻す。
+        それ以外は不要な終了判断Supervisorを省いて直接Finalizeへ進む。
+        """
+        budget = int(state.get("tool_budget", 0))
+        if budget <= 0 or state.get("error"):
+            return "finalize"
+
+        outputs = state.get("agent_outputs") or []
+        # すでに2ターン目（複数出力蓄積済み）ならFinalizeへ直行
+        if len(outputs) >= 2:
+            return "finalize"
+
+        latest = outputs[-1].content if outputs else ""
+        # PDF URLが候補として挙がっているが、まだ本文読解（数式・詳細実験結果の抽出）に至っていない場合のみ継続
+        has_pdf_candidate = ".pdf" in latest.lower() or "arxiv.org/pdf" in latest.lower()
+        already_read_body = "数式" in latest or "実験結果" in latest or "document_id" in latest
+        if has_pdf_candidate and not already_read_body:
+            logger.info("PDF candidate found without full read. Routing back to supervisor.")
+            return "supervisor"
+
+        return "finalize"
 
     async def research_agent(self, state: ResearchGraphState) -> dict[str, object]:
         """学術論文調査エージェントを実行するノード。"""
@@ -108,7 +124,6 @@ class ResearchGraph:
             {"kind": "content", "content": f"> 学術論文を調査中{label}...\n\n"}
         )
         return await self.research_worker.run(state)
-
 
     async def web_agent(self, state: ResearchGraphState) -> dict[str, object]:
         """Web調査エージェントを実行するノード。"""
@@ -122,7 +137,7 @@ class ResearchGraph:
         return await self.finalize_worker.run(state, emit_stream=self._emit_stream)
 
     def compile(self) -> CompiledStateGraph:
-        """動的ループを持つマルチエージェントグラフをコンパイルする。"""
+        """無駄な終了判断ループを排除したマルチエージェントグラフをコンパイルする。"""
         graph = StateGraph(ResearchGraphState)
 
         graph.add_node("supervisor", self.supervisor)
@@ -136,8 +151,14 @@ class ResearchGraph:
             self.dispatch_tasks,
             ["research_agent", "web_agent", "finalize"],
         )
-        graph.add_edge("research_agent", "supervisor")
-        graph.add_edge("web_agent", "supervisor")
+        # Web調査完了後はLLMを呼ばず直接Finalizeへ遷移（約65秒短縮）
+        graph.add_edge("web_agent", "finalize")
+        # 論文調査は2段階読解が必要な場合のみSupervisorへ戻し、それ以外はFinalizeへ直行
+        graph.add_conditional_edges(
+            "research_agent",
+            self.route_after_research,
+            ["supervisor", "finalize"],
+        )
         graph.add_edge("finalize", END)
 
         return graph.compile(checkpointer=self.checkpointer)
